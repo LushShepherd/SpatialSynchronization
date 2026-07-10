@@ -1,0 +1,121 @@
+seed: 20260707
+
+extrinsic_true:
+  translation_m: [0.25, -0.08, 0.15]
+  euler_xyz_deg: [1.0, -0.7, 2.0]
+
+simulation:
+  duration_s: 1.0
+  ins_hz: 200.0
+  lidar_hz: 20.0
+  points_per_plane: 5
+  points_per_sphere: 3
+  sphere_count: 5
+  sphere_radius_m: 0.18
+  scene_length_m: 20.0
+  scene_width_m: 12.0
+  scene_height_m: 6.0
+
+geometry_sampling:
+  mode: equal_total
+  total_points_per_frame: 480
+  min_points_per_target: 8
+
+optimization:
+  loss: linear
+  huber_f_scale_m: 0.02
+  max_nfev: 80
+  xtol: 1.0e-11
+  ftol: 1.0e-11
+  gtol: 1.0e-11
+  initial_rotation_error_deg: [0.5, -0.4, 0.8]
+  initial_translation_error_m: [0.05, -0.03, 0.04]
+  random_initial_rotation_std_deg: 0.03
+  random_initial_translation_std_m: 0.003
+
+observability:
+  rank_tolerance: 1.0e-8
+  weak_condition_number: 1.0e8
+  weak_min_singular_value: 1.0
+  finite_condition_cap: 1.0e30
+
+noise_defaults:
+  lidar_range_std_mm: 0.0
+  lidar_azimuth_std_deg: 0.0
+  lidar_elevation_std_deg: 0.0
+  lidar_outlier_ratio: 0.0
+  ins_position_std_mm: 0.0
+  ins_attitude_std_deg: 0.0
+  ins_position_bias_std_mm: 0.0
+  ins_attitude_bias_std_deg: 0.0
+  time_offset_ms: 0.0
+
+comparison_noise:
+  lidar_range_std_mm: 3.0
+  ins_attitude_std_deg: 0.01
+  ins_position_std_mm: 10.0
+
+experiments:
+  ideal:
+    variable: ideal
+    levels: [0]
+  lidar_range_noise:
+    variable: lidar_range_std_mm
+    levels: [0, 1, 3, 5, 10, 20]
+  ins_attitude_noise:
+    variable: ins_attitude_std_deg
+    levels: [0, 0.005, 0.01, 0.02, 0.05, 0.10]
+  ins_position_noise:
+    variable: ins_position_std_mm
+    levels: [0, 5, 10, 20, 50, 100]
+  motion_excitation:
+    variable: trajectory
+    levels:
+      - static
+      - translation_only
+      - single_axis_rotation
+      - three_axis_rotation
+      - strong_6dof
+      - sea_state_2
+  scene_geometry:
+    variable: scene
+    levels:
+      - single_plane
+      - two_orthogonal_planes
+      - three_orthogonal_planes
+      - multi_plane_spheres
+  plane_geometry:
+    variable: scene
+    levels:
+      - plane_1_front
+      - plane_2_orthogonal
+      - plane_3_orthogonal
+      - plane_4_room
+      - plane_5_room
+      - plane_6_room
+      - plane_8_diverse
+  sphere_geometry:
+    variable: scene
+    levels:
+      - sphere_1
+      - sphere_2
+      - sphere_3
+      - sphere_4
+      - sphere_6
+      - sphere_8
+  geometry_family:
+    variable: scene
+    levels:
+      - plane_3_orthogonal
+      - plane_6_room
+      - plane_8_diverse
+      - sphere_4
+      - sphere_8
+      - multi_plane_spheres
+      - plane_6_sphere_8
+  time_offset:
+    variable: time_offset_ms
+    levels: [-10, -5, -2, -1, -0.5, 0, 0.5, 1, 2, 5, 10]
+
+run:
+  repeats: 3
