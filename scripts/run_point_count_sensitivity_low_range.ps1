@@ -1,5 +1,8 @@
 param([switch]$Resume, [switch]$ExpandKeyConditions, [int]$Trials = 30)
 $ErrorActionPreference = 'Stop'
+# Python may legitimately emit Matplotlib/font warnings on stderr; do not turn
+# those warnings into a PowerShell terminating error when its exit code is zero.
+if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) { $PSNativeCommandUseErrorActionPreference = $false }
 $root = 'E:\LXH\Source\repos\SpatialSynchronization'
 $out = Join-Path $root 'outputs\point_count_sensitivity_low_range'
 Set-Location -LiteralPath $root

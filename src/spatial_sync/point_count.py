@@ -106,10 +106,12 @@ def _status(data: Dataset, obs, cal, coverage: dict, config: dict) -> str:
 
 def select_expansion_conditions(root: Path) -> list[tuple[str, str, int]]:
     """Select deduplicated transition/recommendation budgets from screening data."""
+    # The screening selection is invariant: later resume rows must never make
+    # a partially extended condition disappear from the expansion plan.
     frame = pd.read_csv(root / "raw_trials.csv")
+    screening = frame.loc[frame["trial"] < 30].copy()
     rows=[]
-    for (mode, kind, budget), g in frame.groupby(["experiment_mode","target_type","point_budget"]):
-        if g.trial.max() >= 30: continue
+    for (mode, kind, budget), g in screening.groupby(["experiment_mode","target_type","point_budget"]):
         rows.append({"experiment_mode":mode,"target_type":kind,"point_budget":budget,"full_rank_rate":g.full_rank.mean(),"success_rate":g.success.mean()})
     s=pd.DataFrame(rows); selected=[]
     for (mode,kind), g in s.groupby(["experiment_mode","target_type"]):
