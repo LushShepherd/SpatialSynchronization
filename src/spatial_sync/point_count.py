@@ -106,6 +106,10 @@ def _status(data: Dataset, obs, cal, coverage: dict, config: dict) -> str:
 
 def select_expansion_conditions(root: Path) -> list[tuple[str, str, int]]:
     """Select deduplicated transition/recommendation budgets from screening data."""
+    recorded = root / "expansion_conditions.csv"
+    if recorded.exists():
+        audit = pd.read_csv(recorded)
+        return [(str(r.experiment_mode), str(r.target_type), int(r.point_budget)) for r in audit.itertuples(index=False)]
     # The screening selection is invariant: later resume rows must never make
     # a partially extended condition disappear from the expansion plan.
     frame = pd.read_csv(root / "raw_trials.csv")
@@ -138,6 +142,14 @@ def run_point_count(config: dict, *, run_dir: Path, trials: int | None = None, r
     if expansion_only:
         if not resume: raise ValueError("Key-condition expansion requires --resume.")
         chosen=set(select_expansion_conditions(root)); plan=[item for item in plan if item in chosen]
+        # Earlier interrupted runner versions could reselect a different set
+        # after partial extension.  Preserve those rows separately and remove
+        # them from the formal raw table before resuming the canonical audit.
+        unexpected = [r for r in rows if int(r.get("trial", -1)) >= 30 and (str(r["experiment_mode"]), str(r["target_type"]), int(r["point_budget"])) not in chosen]
+        if unexpected:
+            pd.DataFrame(unexpected).to_csv(root / "superseded_expansion_rows.csv", index=False, encoding="utf-8")
+            rows = [r for r in rows if r not in unexpected]
+            _write(raw, rows)
     done = {tuple(str(r[k]) for k in KEYS) for r in rows}; total = len(plan) * repetitions
     (root / "experiment_config.json").write_text(json.dumps(config, ensure_ascii=False, default=str, indent=2), encoding="utf-8")
     by_target: list[dict] = []
