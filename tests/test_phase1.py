@@ -1,5 +1,10 @@
 from spatial_sync.config import resolve_config
-from spatial_sync.phase1 import CENTERS, NORMALS, _targets, conditions, run_phase1
+import json
+
+import pandas as pd
+import pytest
+
+from spatial_sync.phase1 import CENTERS, NORMALS, _targets, conditions, finalize_phase1, run_phase1
 from spatial_sync.simulation import simulate_dataset
 
 
@@ -29,3 +34,27 @@ def test_phase1_single_condition_bilingual_outputs(tmp_path):
     assert (output / 'raw_trials.csv').exists()
     assert (output / 'geometry_screening_phase1_zh.md').exists()
     assert (output / 'figures' / 'rotation_error_deg_same_scans_en.png').exists()
+
+
+def _small_config():
+    cfg = resolve_config('configs/experiments/geometry_screening_phase1.yaml')
+    cfg['experiment']['phase1_geometry']['counts'] = [3]
+    cfg['experiment']['phase1_geometry']['comparison_modes'] = ['same_scans']
+    cfg['experiment']['phase1_geometry']['target_types'] = ['plane_only']
+    return cfg
+
+
+def test_phase1_checkpoints_resume_and_finalize(tmp_path):
+    root = tmp_path / 'checkpoint'
+    cfg = _small_config()
+    with pytest.raises(KeyboardInterrupt):
+        run_phase1(cfg, selected='type', trials=2, run_dir=root, finalize=False, stop_after=1)
+    raw = pd.read_csv(root / 'raw_trials.csv')
+    assert len(raw) == 1
+    assert json.loads((root / 'progress.json').read_text(encoding='utf-8'))['status'] == 'interrupted'
+    run_phase1(cfg, selected='type', trials=2, run_dir=root, resume=True)
+    raw = pd.read_csv(root / 'raw_trials.csv')
+    assert len(raw) == 2
+    assert not raw.duplicated(['experiment', 'level', 'comparison_mode', 'trial']).any()
+    assert json.loads((root / 'progress.json').read_text(encoding='utf-8'))['status'] == 'completed'
+    assert finalize_phase1(root).exists()
