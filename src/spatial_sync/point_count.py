@@ -256,4 +256,62 @@ def _plots_and_reports(root: Path, summary: pd.DataFrame) -> None:
             font = "SimHei" if lang == "zh" and simhei.exists() else ("Times New Roman" if times.exists() else "DejaVu Sans")
             for (mode, kind), g in summary.groupby(["experiment_mode","target_type"]): ax.plot(g.point_budget,g[metric],marker="o",label=f"{mode}: {kind}")
             ax.axvline(4,color="k",linestyle="--"); ax.axvline(60,color="gray",linestyle=":"); ax.set_xlabel(labels[0],fontsize=18,fontname=font); ax.set_ylabel(ylabel,fontsize=18,fontname=font); ax.set_title(labels[2],fontsize=18,fontname=font); ax.legend(fontsize=9,prop={"family":font}); fig.tight_layout(); fig.savefig(folder/f"{metric}_{lang}.png",dpi=300,bbox_inches="tight"); plt.close(fig)
-        (root/f"report_{lang}.md").write_text(f"# {labels[2]}\n\nThe recorded trials are summarized in `descriptive_statistics.csv`; all plots use the same raw trials.\n", encoding="utf-8")
+        recommendations = pd.read_csv(root / "point_count_recommendations.csv")
+        key = summary.loc[(summary["experiment_mode"] == "minimal_point_limit") & summary["point_budget"].isin([4, 5, 6, 7]), ["target_type", "point_budget", "trial_count", "full_rank_rate", "success_rate", "rotation_error_deg_median", "translation_error_mm_median"]]
+        table = key.to_csv(index=False)
+        recommendation_table = recommendations.to_csv(index=False)
+        if lang == "zh":
+            body = f"""# 4–60 点低点数敏感性与可观测性实验
+
+## 目的与模型
+
+平面和已知半径球体均对每个有效扫描点产生一个标量残差；待估外参为 6 自由度。可观测性使用优化前原始残差 Jacobian 的数值秩、奇异值和条件数判定，不使用阻尼或正则化 Hessian。每个预算由按 `target_id` 分层的确定性嵌套前缀采样得到。
+
+## 数据完整性
+
+正式表 `raw_trials.csv` 包含 {int(summary.trial_count.sum())} 条记录；筛选条件为 30 次，自动选出的 10 个关键条件为 100 次。统计与图均来自同一原始表。误追加的中间恢复行被独立保存至 `superseded_expansion_rows.csv`，未参与正式统计。
+
+## 极限点数结果
+
+下表给出 4–7 点的真实统计：
+
+```csv
+{table}```
+
+平面在 6 点首次满秩；球体在 6 点已接近满秩，但 7 点首次达到 100% 满秩和成功。工程推荐采用 `point_count_recommendations.csv`：
+
+```csv
+{recommendation_table}```
+
+## 图表与限制
+
+`analysis_figures/zh/` 与 `analysis_figures/en/` 使用相同原始数据、坐标和 300 dpi 输出。4 点执行下限及 60 点历史门槛以竖线标示。极低点数的无成功样本不被绘制为零误差。
+"""
+        else:
+            body = f"""# 4–60 point low-count sensitivity and observability experiment
+
+## Purpose and model
+
+Each plane point and each known-radius sphere point contributes one scalar residual; the extrinsic has six degrees of freedom. Observability is evaluated from the numerical rank, singular values, and condition number of the pre-optimizer raw residual Jacobian, without damped or regularized Hessians. Each budget is a deterministic target-stratified nested prefix.
+
+## Data integrity
+
+The formal `raw_trials.csv` contains {int(summary.trial_count.sum())} records. Screening conditions have 30 trials and the ten automatically selected key conditions have 100 trials. Statistics and figures use this same raw table. Erroneous intermediate resume rows are retained separately in `superseded_expansion_rows.csv` and excluded from formal statistics.
+
+## Minimal-point results
+
+The measured 4–7 point statistics are:
+
+```csv
+{table}```
+
+Planes first reach full rank at six points. Spheres are nearly full rank at six points, while seven points are the first point count with both 100% full rank and success. Engineering recommendations are:
+
+```csv
+{recommendation_table}```
+
+## Figures and limitations
+
+`analysis_figures/en/` and `analysis_figures/zh/` share raw data, axes and 300 dpi settings. The four-point execution minimum and historical 60-point threshold are vertical markers. No-success low-count cases are not plotted as zero error.
+"""
+        (root/f"report_{lang}.md").write_text(body, encoding="utf-8")
