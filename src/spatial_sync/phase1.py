@@ -158,10 +158,14 @@ def finalize_phase1(root: Path, config: dict | None = None, *, update_latest_lin
     return update_latest(root) if update_latest_link and config is not None else root
 
 
-def run_phase1(config: dict, *, selected: str | None = None, trials: int | None = None, modes: list[str] | None = None, run_dir: Path | None = None, resume: bool = False, finalize: bool = True, stop_after: int | None = None) -> Path:
+def run_phase1(config: dict, *, selected: str | None = None, condition_label: str | None = None, trials: int | None = None, modes: list[str] | None = None, run_dir: Path | None = None, resume: bool = False, finalize: bool = True, stop_after: int | None = None) -> Path:
     spec = config["experiment"]["phase1_geometry"]
     repetitions = int(trials or spec["trials_per_condition"])
     plan = conditions(spec, selected, modes)
+    if condition_label is not None:
+        plan = [item for item in plan if item[1] == condition_label]
+        if not plan:
+            raise ValueError(f"No phase-1 condition named {condition_label!r} for the selected experiment/mode.")
     total = len(plan) * repetitions
     root = run_dir or create_run_directory(config, "geometry_screening_phase1")
     root.mkdir(parents=True, exist_ok=True)
