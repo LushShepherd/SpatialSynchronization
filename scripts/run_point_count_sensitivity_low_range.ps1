@@ -15,8 +15,9 @@ try {
   $args = @('-m', 'spatial_sync.cli', 'run-point-count', 'configs\experiments\point_count_sensitivity_low_range.yaml', '--output-dir', $out, '--trials', $Trials)
   if ($Resume) { $args += '--resume' }
   if ($ExpandKeyConditions) { $args += '--expand-key-conditions' }
-  $log = Join-Path $out 'run.log'
-  & '.\.venv\Scripts\python.exe' @args 1>> $log 2>>&1
-  $LASTEXITCODE | Set-Content -LiteralPath (Join-Path $out 'exit_code.txt')
-  exit $LASTEXITCODE
+  $stdout = Join-Path $out 'run.log'
+  $stderr = Join-Path $out 'run.stderr.log'
+  $process = Start-Process -FilePath '.\.venv\Scripts\python.exe' -ArgumentList $args -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+  $process.ExitCode | Set-Content -LiteralPath (Join-Path $out 'exit_code.txt')
+  exit $process.ExitCode
 } catch { $_ | Out-File (Join-Path $out 'fatal_error.log'); throw }
