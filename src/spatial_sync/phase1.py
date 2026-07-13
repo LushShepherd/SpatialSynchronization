@@ -9,6 +9,7 @@ from pathlib import Path
 import traceback
 
 import pandas as pd
+import numpy as np
 
 from spatial_sync.config import create_run_directory, provenance, update_latest, write_json, write_yaml
 from spatial_sync.experiments import _initial_extrinsic
@@ -50,6 +51,53 @@ def conditions(spec: dict, selected: str | None = None, modes: list[str] | None 
         result += [("target_size", f"{value:g}_plane", 6, value, mode) for mode in active_modes for value in spec["sizes_m"]]
         result += [("target_size", f"{value:g}_sphere", 6, value, mode) for mode in active_modes for value in spec["sizes_m"]]
     return result
+
+
+def comparison_group(experiment: str, kind: str) -> str:
+    """Only conditions with the same varying factor and target family share a budget."""
+    return experiment if experiment == "target_type" else f"{experiment}_{kind}"
+
+
+def _equal_settings(spec: dict, config: dict) -> dict:
+    value = spec["equal_valid_points"]
+    if not isinstance(value, dict):
+        raise ValueError("equal_valid_points must use the group_adaptive mapping, not a global point count.")
+    result = dict(value)
+    result.setdefault("minimum_solver_points", int(config["dataset"]["min_valid_points"]))
+    if int(result["minimum_solver_points"]) != int(config["dataset"]["min_valid_points"]):
+        raise ValueError("minimum_solver_points must equal dataset.min_valid_points so solver and audit agree.")
+    return result
+
+
+def pilot_point_budgets(config: dict, plan: list[tuple[str, str, int, float, str]]) -> tuple[dict[tuple[str, str], dict], pd.DataFrame]:
+    """Pre-register group budgets from point counts only, before production errors exist."""
+    spec = config["experiment"]["phase1_geometry"]
+    settings = _equal_settings(spec, config)
+    candidates = [item for item in plan if item[-1] == "equal_valid_points"]
+    rows: list[dict] = []
+    for experiment, label, count, size, mode in candidates:
+        kind = "plane_only" if label.endswith("_plane") else "sphere_only" if label.endswith("_sphere") else label
+        point_counts, observable = [], []
+        for trial in range(int(settings["pilot_trials"])):
+            cfg = deepcopy(config); cfg["targets"] = _targets(kind, count, size); cfg["dataset"]["retained_points"] = int(settings["minimum_solver_points"])
+            seed = int(config["seed"]) + 1009 * trial
+            data = simulate_dataset(cfg, seed, collect_records=False)
+            result = calibrate_extrinsic(data, _initial_extrinsic(cfg, data.true_extrinsic, seed), cfg)
+            obs = analyze_observability(result.jacobian, cfg)
+            point_counts.append(data.natural_hit_count)
+            observable.append(bool(result.optimizer_success and not obs.degenerate and data.natural_hit_count >= int(settings["minimum_solver_points"])))
+        reason = "" if any(observable) else ("below_solver_minimum" if max(point_counts, default=0) < int(settings["minimum_solver_points"]) else "unobservable")
+        rows.append({"experiment": experiment, "target_type": kind, "comparison_group": comparison_group(experiment, kind), "level": label, "pilot_trials": int(settings["pilot_trials"]), "valid_point_min": min(point_counts), "valid_point_median": float(np.median(point_counts)), "valid_point_quantile": float(np.quantile(point_counts, float(settings["quantile"]))), "valid_point_max": max(point_counts), "observable": not reason, "exclusion_reason": reason})
+    audit = pd.DataFrame(rows)
+    budgets: dict[tuple[str, str], dict] = {}
+    for (experiment, group), frame in audit.groupby(["experiment", "comparison_group"], sort=False):
+        usable = frame.loc[frame.observable]
+        budget = 0 if usable.empty else int(np.floor(float(usable.valid_point_quantile.min()) / int(settings["rounding"]))) * int(settings["rounding"])
+        if budget < int(settings["minimum_solver_points"]):
+            budget = 0
+        budgets[(experiment, group)] = {"budget": budget, "strategy": str(settings["strategy"]), "minimum_solver_points": int(settings["minimum_solver_points"])}
+        audit.loc[(audit.experiment == experiment) & (audit.comparison_group == group), "selected_group_budget"] = budget
+    return budgets, audit
 
 
 def _read_rows(path: Path) -> list[dict]:
@@ -128,6 +176,10 @@ def run_phase1(config: dict, *, selected: str | None = None, trials: int | None 
     (root / "environment_info.txt").write_text(json.dumps(provenance(config), ensure_ascii=False, indent=2), encoding="utf-8")
     pd.DataFrame([{"progressive_index": index + 1, "center_m": center, "normal": normal} for index, (center, normal) in enumerate(zip(CENTERS, NORMALS, strict=True))]).to_csv(root / "target_layout.csv", index=False, encoding="utf-8")
     _progress(root, rows, total, "running", None, started)
+    budgets: dict[tuple[str, str], dict] = {}
+    if any(mode == "equal_valid_points" for *_, mode in plan):
+        budgets, point_audit = pilot_point_budgets(config, plan)
+        point_audit.to_csv(root / "point_budget_audit.csv", index=False, encoding="utf-8")
     completed_here = 0
     try:
         for experiment, label, count, size, mode in plan:
@@ -141,14 +193,15 @@ def run_phase1(config: dict, *, selected: str | None = None, trials: int | None 
                 try:
                     trial_config = deepcopy(config)
                     trial_config["targets"] = _targets(kind, count, size)
-                    trial_config["dataset"]["retained_points"] = int(spec["equal_valid_points"]) if mode == "equal_valid_points" else int(config["dataset"]["retained_points"])
+                    group = comparison_group(experiment, kind)
+                    budget_info = budgets.get((experiment, group), {"budget": 0, "strategy": "same_scans", "minimum_solver_points": int(config["dataset"]["min_valid_points"])})
+                    budget = int(budget_info["budget"])
+                    trial_config["dataset"]["retained_points"] = budget if mode == "equal_valid_points" and budget else int(config["dataset"]["retained_points"])
                     dataset = simulate_dataset(trial_config, seed, collect_records=False)
                     calibration = calibrate_extrinsic(dataset, _initial_extrinsic(trial_config, dataset.true_extrinsic, seed), trial_config)
                     row = trial_metrics_row(experiment, "condition", label, trial, seed, dataset, calibration, analyze_observability(calibration.jacobian, trial_config))
-                    row.update({"comparison_mode": mode, "target_type": kind, "target_count": count, "plane_size_m": size if kind != "sphere_only" else 0.0, "sphere_diameter_m": size if kind != "plane_only" else 0.0, "sphere_radius_m": size / 2.0 if kind != "plane_only" else 0.0, "fair_point_budget": int(spec["equal_valid_points"]) if mode == "equal_valid_points" else 0, "fair_budget_satisfied": mode != "equal_valid_points" or dataset.natural_hit_count >= int(spec["equal_valid_points"]), "exception_type": "", "exception_message": "", "exception_traceback": ""})
-                    if not row["fair_budget_satisfied"]:
-                        row["success"] = False
-                        row["message"] = str(row["message"]) + "; insufficient_points_for_fair_budget"
+                    status = "same_scans" if mode == "same_scans" else ("unobservable" if budget == 0 else ("eligible" if dataset.natural_hit_count >= budget else "insufficient_points"))
+                    row.update({"comparison_mode": mode, "target_type": kind, "target_count": count, "plane_size_m": size if kind != "sphere_only" else 0.0, "sphere_diameter_m": size if kind != "plane_only" else 0.0, "sphere_radius_m": size / 2.0 if kind != "plane_only" else 0.0, "point_budget_strategy": budget_info["strategy"], "point_budget": budget, "available_valid_points": dataset.natural_hit_count, "used_valid_points": dataset.retained_point_count, "observability_status": status, "comparison_eligible": status in ("same_scans", "eligible"), "fair_point_budget": budget, "fair_budget_satisfied": status == "eligible", "exception_type": "", "exception_message": "", "exception_traceback": ""})
                 except Exception as exc:  # A failed trial is data, not a fatal suite error.
                     row = _failure_row(experiment, label, mode, trial, seed, count, size, kind, exc)
                 rows.append(row)

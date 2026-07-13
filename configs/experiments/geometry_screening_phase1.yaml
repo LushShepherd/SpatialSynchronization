@@ -7,7 +7,12 @@ experiment:
   phase1_geometry:
     trials_per_condition: 30
     comparison_modes: [same_scans, equal_valid_points]
-    equal_valid_points: 100
+    equal_valid_points:
+      strategy: group_adaptive
+      pilot_trials: 10
+      quantile: 0.05
+      minimum_solver_points: 60
+      rounding: 5
     target_types: [plane_only, sphere_only, mixed_equal]
     counts: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     sizes_m: [0.25, 0.50, 0.75, 1.00, 1.25, 1.50, 1.75, 2.00]
