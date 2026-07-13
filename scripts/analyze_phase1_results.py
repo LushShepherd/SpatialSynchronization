@@ -22,7 +22,7 @@ def audit(root: Path) -> pd.DataFrame:
     grouped = raw.groupby(KEYS[:-1], dropna=False)["trial"].agg(list).reset_index()
     grouped["expected_trials"] = 30
     grouped["actual_trials"] = grouped["trial"].map(len)
-    grouped["missing_trials"] = grouped["trial"].map(lambda x: ";".join(map(str, sorted(set(range(30)) - set(x))))
+    grouped["missing_trials"] = grouped["trial"].map(lambda x: ";".join(map(str, sorted(set(range(30)) - set(x)))) )
     grouped["duplicate_trials"] = grouped["trial"].map(lambda x: len(x) - len(set(x)))
     merged = raw.groupby(KEYS[:-1], dropna=False).agg(success_trials=("success", "sum"), actual_trials=("trial", "size")).reset_index().merge(grouped.drop(columns="actual_trials"), on=KEYS[:-1])
     merged["failed_trials"] = merged["actual_trials"] - merged["success_trials"]
