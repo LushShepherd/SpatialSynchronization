@@ -43,6 +43,10 @@ def main(argv: list[str] | None = None) -> int:
     point.add_argument("--expand-key-conditions", action="store_true")
     finalize_point = sub.add_parser("finalize-point-count", help="Regenerate low-point analyses and reports.")
     finalize_point.add_argument("path")
+    backfill_point = sub.add_parser("backfill-point-components", help="Replay formal trials to derive component errors.")
+    backfill_point.add_argument("config")
+    backfill_point.add_argument("output_dir")
+    backfill_point.add_argument("--no-resume", action="store_true")
     _path_cmd(sub, "summarize", "Recompute summaries for an output directory.")
     _path_cmd(sub, "plot", "Regenerate figures for an output directory.")
     _path_cmd(sub, "report", "Regenerate report for an output directory.")
@@ -90,6 +94,11 @@ def main(argv: list[str] | None = None) -> int:
         from spatial_sync.point_count import finalize_point_count
         output = finalize_point_count(Path(args.path))
         print(f"point-count finalized: {output}")
+        return 0
+    if args.command == "backfill-point-components":
+        from spatial_sync.point_count import backfill_component_metrics
+        output = backfill_component_metrics(resolve_config(args.config), Path(args.output_dir), resume=not args.no_resume)
+        print(f"point-count components: {output}")
         return 0
     if args.command == "summarize":
         import pandas as pd

@@ -236,6 +236,42 @@ def finalize_point_count(root: Path, config: dict | None = None) -> Path:
     return root
 
 
+def backfill_component_metrics(config: dict, root: Path, *, resume: bool = True) -> Path:
+    """Deterministically replay formal successful trials for component errors.
+
+    This does not change the formal raw table or draw any new noise: seed,
+    scene, and target-stratified prefixes are reconstructed exactly from the
+    recorded condition keys.
+    """
+    raw = pd.read_csv(root / "raw_trials.csv")
+    target = root / "derived_component_metrics.csv"
+    old = pd.read_csv(target) if resume and target.exists() else pd.DataFrame()
+    done = set(zip(old.get("experiment_mode", []), old.get("target_type", []), old.get("point_budget", []), old.get("trial", []), strict=False))
+    spec = config["experiment"]["point_count_sensitivity_low_range"]
+    out = old.to_dict("records")
+    for (mode, kind, trial), group in raw.groupby(["experiment_mode", "target_type", "trial"], sort=False):
+        needed = group.loc[group["success"].fillna(False).astype(bool)]
+        needed = needed.loc[~needed.apply(lambda r: (r.experiment_mode, r.target_type, int(r.point_budget), int(r.trial)) in done, axis=1)]
+        if needed.empty:
+            continue
+        seed = int(config["seed"]) + 1009 * int(trial)
+        trial_config = deepcopy(config); trial_config["targets"] = targets_for_mode(str(kind), str(mode), spec); trial_config["dataset"]["retained_points"] = 0
+        full = simulate_dataset(trial_config, seed)
+        active = [f"t{i}" for i in range(1, int(spec[str(mode)]["target_count"]) + 1)]
+        initial = _initial_extrinsic(trial_config, full.true_extrinsic, seed)
+        for item in needed.itertuples(index=False):
+            budget = int(item.point_budget)
+            indices, _ = nested_stratified_indices(full, budget, base_seed=int(config["seed"]), trial=int(trial), target_type=str(kind), mode=str(mode), active_ids=active)
+            data = subset_dataset(full, indices)
+            calibration = calibrate_extrinsic(data, initial, trial_config)
+            from spatial_sync.transforms import rotation_component_error_deg
+            rot = rotation_component_error_deg(calibration.estimated_extrinsic.rotation, data.true_extrinsic.rotation)
+            trans = (calibration.estimated_extrinsic.translation_m - data.true_extrinsic.translation_m) * 1000.0
+            out.append({"experiment_mode": mode, "target_type": kind, "point_budget": budget, "trial": int(trial), "roll_error_deg": float(rot[0]), "pitch_error_deg": float(rot[1]), "yaw_error_deg": float(rot[2]), "tx_error_mm": float(trans[0]), "ty_error_mm": float(trans[1]), "tz_error_mm": float(trans[2])})
+        pd.DataFrame(out).to_csv(target, index=False, encoding="utf-8")
+    return target
+
+
 def _first(g: pd.DataFrame, column: str, threshold: float):
     x=g.loc[g[column]>=threshold,"point_budget"]
     return int(x.iloc[0]) if len(x) else np.nan
