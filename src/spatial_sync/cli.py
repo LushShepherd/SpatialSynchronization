@@ -40,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     point.add_argument("--trials", type=int)
     point.add_argument("--output-dir", required=True)
     point.add_argument("--resume", action="store_true")
+    point.add_argument("--expand-key-conditions", action="store_true")
     finalize_point = sub.add_parser("finalize-point-count", help="Regenerate low-point analyses and reports.")
     finalize_point.add_argument("path")
     _path_cmd(sub, "summarize", "Recompute summaries for an output directory.")
@@ -82,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "run-point-count":
         from spatial_sync.point_count import run_point_count
-        output = run_point_count(resolve_config(args.path), run_dir=Path(args.output_dir), trials=args.trials, resume=args.resume)
+        output = run_point_count(resolve_config(args.path), run_dir=Path(args.output_dir), trials=args.trials, resume=args.resume, expansion_only=args.expand_key_conditions)
         print(f"point-count complete: {output}")
         return 0
     if args.command == "finalize-point-count":

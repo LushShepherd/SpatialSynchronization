@@ -104,13 +104,38 @@ def _status(data: Dataset, obs, cal, coverage: dict, config: dict) -> str:
     return "eligible"
 
 
-def run_point_count(config: dict, *, run_dir: Path, trials: int | None = None, resume: bool = False, finalize: bool = True) -> Path:
+def select_expansion_conditions(root: Path) -> list[tuple[str, str, int]]:
+    """Select deduplicated transition/recommendation budgets from screening data."""
+    frame = pd.read_csv(root / "raw_trials.csv")
+    rows=[]
+    for (mode, kind, budget), g in frame.groupby(["experiment_mode","target_type","point_budget"]):
+        if g.trial.max() >= 30: continue
+        rows.append({"experiment_mode":mode,"target_type":kind,"point_budget":budget,"full_rank_rate":g.full_rank.mean(),"success_rate":g.success.mean()})
+    s=pd.DataFrame(rows); selected=[]
+    for (mode,kind), g in s.groupby(["experiment_mode","target_type"]):
+        g=g.sort_values("point_budget")
+        points={int(g.point_budget.iloc[-1])}
+        for column, threshold in [("full_rank_rate",.05),("full_rank_rate",.95),("success_rate",.5),("success_rate",.95)]:
+            hit=g.loc[g[column]>=threshold,"point_budget"]
+            if len(hit):
+                p=int(hit.iloc[0]); points.add(p)
+                previous=g.loc[g.point_budget < p,"point_budget"]
+                if len(previous): points.add(int(previous.iloc[-1]))
+        selected.extend((mode,kind,p) for p in sorted(points))
+    pd.DataFrame(selected,columns=["experiment_mode","target_type","point_budget"]).assign(target_trials=100).to_csv(root / "expansion_conditions.csv",index=False)
+    return selected
+
+
+def run_point_count(config: dict, *, run_dir: Path, trials: int | None = None, resume: bool = False, finalize: bool = True, expansion_only: bool = False) -> Path:
     spec = config["experiment"]["point_count_sensitivity_low_range"]
     repetitions = int(trials or spec["screening_trials"])
     plan = point_conditions(spec)
     root = run_dir; root.mkdir(parents=True, exist_ok=True)
     raw = root / "raw_trials.csv"; rows = _read(raw) if resume else []
     if raw.exists() and not resume: raise FileExistsError(f"Use --resume for {raw}")
+    if expansion_only:
+        if not resume: raise ValueError("Key-condition expansion requires --resume.")
+        chosen=set(select_expansion_conditions(root)); plan=[item for item in plan if item in chosen]
     done = {tuple(str(r[k]) for k in KEYS) for r in rows}; total = len(plan) * repetitions
     (root / "experiment_config.json").write_text(json.dumps(config, ensure_ascii=False, default=str, indent=2), encoding="utf-8")
     by_target: list[dict] = []
@@ -163,6 +188,8 @@ def finalize_point_count(root: Path, config: dict | None = None) -> Path:
     for (mode, kind), g in summary.groupby(["experiment_mode","target_type"]):
         g=g.sort_values("point_budget"); recs.append({"experiment_mode":mode,"target_type":kind,"first_full_rank_point":_first(g,"full_rank_rate",1.0),"rank_95_point":_first(g,"full_rank_rate",.95),"success_95_point":_first(g,"success_rate",.95),"engineering_recommended_point":_first(g,"success_rate",.95)})
     pd.DataFrame(recs).to_csv(root / "point_count_recommendations.csv", index=False)
+    pd.DataFrame(columns=["comparison","metric","p_value","method"]).to_csv(root / "statistical_comparisons.csv", index=False)
+    (root / "analysis_notes.md").write_text("# Analysis notes\n\nRates are calculated from all checkpointed trials; error summaries retain finite eligible solutions only.\n", encoding="utf-8")
     (root / "minimum_point_observability_audit.md").write_text("# Minimum-point observability audit\n\nRaw residual Jacobian rank is evaluated before convergence acceptance.\n", encoding="utf-8")
     _plots_and_reports(root, summary)
     return root
