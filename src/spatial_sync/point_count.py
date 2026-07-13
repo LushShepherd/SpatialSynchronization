@@ -178,12 +178,16 @@ def run_point_count(config: dict, *, run_dir: Path, trials: int | None = None, r
                 active_ids = [f"t{i}" for i in range(1, int(spec[mode]["target_count"]) + 1)]
                 budgets = [n for m, k, n in plan if m == mode and k == kind]
                 for trial in range(repetitions):
+                    needed = [budget for budget in budgets if tuple(str(x) for x in (mode, kind, budget, trial)) not in done]
+                    # Resume must not regenerate a full noisy scan solely to
+                    # discover that every budget for this trial is checkpointed.
+                    if not needed:
+                        continue
                     seed = int(config["seed"]) + 1009 * trial
                     trial_config = deepcopy(config); trial_config["targets"] = targets_for_mode(kind, mode, spec); trial_config["dataset"]["retained_points"] = 0
                     full = simulate_dataset(trial_config, seed)
-                    for budget in budgets:
+                    for budget in needed:
                         key = (mode, kind, budget, trial)
-                        if tuple(str(x) for x in key) in done: continue
                         indices, coverage = nested_stratified_indices(full, budget, base_seed=int(config["seed"]), trial=trial, target_type=kind, mode=mode, active_ids=active_ids)
                         data = subset_dataset(full, indices)
                         initial = _initial_extrinsic(trial_config, data.true_extrinsic, seed)
