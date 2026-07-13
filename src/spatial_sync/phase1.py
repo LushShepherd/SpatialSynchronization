@@ -86,8 +86,11 @@ def pilot_point_budgets(config: dict, plan: list[tuple[str, str, int, float, str
             obs = analyze_observability(result.jacobian, cfg)
             point_counts.append(data.natural_hit_count)
             observable.append(bool(result.optimizer_success and not obs.degenerate and data.natural_hit_count >= int(settings["minimum_solver_points"])))
-        reason = "" if any(observable) else ("below_solver_minimum" if max(point_counts, default=0) < int(settings["minimum_solver_points"]) else "unobservable")
-        rows.append({"experiment": experiment, "target_type": kind, "comparison_group": comparison_group(experiment, kind), "level": label, "pilot_trials": int(settings["pilot_trials"]), "valid_point_min": min(point_counts), "valid_point_median": float(np.median(point_counts)), "valid_point_quantile": float(np.quantile(point_counts, float(settings["quantile"]))), "valid_point_max": max(point_counts), "observable": not reason, "exclusion_reason": reason})
+        stable_points = float(np.quantile(point_counts, float(settings["quantile"]))) if point_counts else 0.0
+        # A condition must stably satisfy the same minimum used by the solver;
+        # one fortunate pilot hit is not sufficient to set a group budget.
+        reason = "" if any(observable) and stable_points >= int(settings["minimum_solver_points"]) else ("below_solver_minimum" if stable_points < int(settings["minimum_solver_points"]) else "unobservable")
+        rows.append({"experiment": experiment, "target_type": kind, "comparison_group": comparison_group(experiment, kind), "level": label, "pilot_trials": int(settings["pilot_trials"]), "valid_point_min": min(point_counts), "valid_point_median": float(np.median(point_counts)), "valid_point_quantile": stable_points, "valid_point_max": max(point_counts), "observable": not reason, "exclusion_reason": reason})
     audit = pd.DataFrame(rows)
     budgets: dict[tuple[str, str], dict] = {}
     for (experiment, group), frame in audit.groupby(["experiment", "comparison_group"], sort=False):
