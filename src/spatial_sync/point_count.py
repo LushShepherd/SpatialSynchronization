@@ -1,8 +1,9 @@
-"""4--60 point calibration observability experiment.
+"""Per-target point-density sensitivity experiment.
 
-The runner creates one noisy full scan per (trial, target family, mode), then
-uses deterministic per-target prefixes for every budget.  Consequently a
-smaller budget is exactly a subset of every larger budget in that trial.
+Unlike the preserved legacy ``point_count_sensitivity_low_range`` experiment,
+the independent variable here is *valid points per target*, never a global
+point budget.  A full noisy physical scan is made once per condition/trial and
+all point-count conditions consume deterministic target-local prefixes.
 """
 from __future__ import annotations
 
@@ -20,351 +21,235 @@ import pandas as pd
 from spatial_sync.experiments import _initial_extrinsic
 from spatial_sync.observability import analyze_observability
 from spatial_sync.optimizer import CalibrationResult, calibrate_extrinsic
-from spatial_sync.phase1 import CENTERS, NORMALS, _targets
+from spatial_sync.phase1 import CENTERS, NORMALS
 from spatial_sync.residuals import calibration_residuals
 from spatial_sync.simulation import Dataset, simulate_dataset
+from spatial_sync.transforms import rotation_component_error_deg, rotation_error_deg
+
+KEYS = ["layout_id", "target_type", "points_per_target", "trial_id"]
 
 
-KEYS = ["experiment_mode", "target_type", "point_budget", "trial"]
+def targets_for_layout(kind: str, layout_id: str, spec: dict) -> dict:
+    """Return the historical 4/8-target geometry, without changing its physics."""
+    count = int(spec[layout_id]["target_count"])
+    selected = [0, 1, 2, 3] if layout_id == "minimal_layout" else [0, 1, 2, 3, 5, 6, 7, 8]
+    size = float(spec[layout_id]["target_size_m"])
+    planes, spheres = [], []
+    for number, source in enumerate(selected[:count], 1):
+        if kind == "plane":
+            planes.append({"id": f"t{number}", "center_m": CENTERS[source], "normal": NORMALS[source], "width_m": size, "height_m": size})
+        else:
+            spheres.append({"id": f"t{number}", "center_m": CENTERS[source], "radius_m": size / 2.0})
+    return {"scene_name": f"points_per_target_{kind}_{layout_id}", "planes": planes, "spheres": spheres, "feature_size_m": size, "sphere_size_interpretation": "diameter"}
 
 
-def point_conditions(spec: dict) -> list[tuple[str, str, int]]:
-    return [("minimal_point_limit", kind, int(n)) for kind in ("plane", "sphere") for n in spec["minimal_point_limit"]["point_budgets"]] + [("full_layout_low_points", kind, int(n)) for kind in ("plane", "sphere") for n in spec["full_layout_low_points"]["point_budgets"]]
+def _seed(*parts: object) -> int:
+    return int.from_bytes(hashlib.sha256("|".join(map(str, parts)).encode()).digest()[:8], "little")
 
 
-def targets_for_mode(kind: str, mode: str, spec: dict) -> dict:
-    count = int(spec[mode]["target_count"])
-    if mode == "minimal_point_limit":
-        return _targets("plane_only" if kind == "plane" else "sphere_only", count, float(spec[mode]["target_size_m"]))
-    # The fifth historical centre is completely occluded for the sphere scene.
-    # Choose eight visible, spatially distributed centres and renumber them for
-    # a stable fixed full-layout target set shared by both geometries.
-    selected = [0, 1, 2, 3, 5, 6, 7, 8]
-    size = float(spec[mode]["target_size_m"])
-    planes=[]; spheres=[]
-    for j, source in enumerate(selected[:count], 1):
-        if kind == "plane": planes.append({"id":f"t{j}","center_m":CENTERS[source],"normal":NORMALS[source],"width_m":size,"height_m":size})
-        else: spheres.append({"id":f"t{j}","center_m":CENTERS[source],"radius_m":size/2.0})
-    return {"scene_name": f"low_point_{kind}_{mode}", "planes": planes, "spheres": spheres, "feature_size_m": size, "sphere_size_interpretation": "diameter"}
+def nested_stratified_indices(data: Dataset, points_per_target: int, *, base_seed: int, trial: int, target_type: str, layout_id: str, active_ids: list[str]) -> tuple[np.ndarray, dict]:
+    """Select exactly ``m`` points from every target, or report insufficiency.
 
-
-def _stable_seed(base: int, trial: int, kind: str, mode: str, target_id: str) -> int:
-    text = f"{base}|{trial}|{kind}|{mode}|{target_id}".encode("utf-8")
-    return int.from_bytes(hashlib.sha256(text).digest()[:8], "little")
-
-
-def nested_stratified_indices(data: Dataset, budget: int, *, base_seed: int, trial: int, target_type: str, mode: str, active_ids: list[str]) -> tuple[np.ndarray, dict]:
-    """Allocate nearly equal quotas and use each target's deterministic prefix."""
+    Each target has one deterministic permutation; therefore the m-prefix is a
+    strict prefix of the (m+1)-prefix.  No target may donate points to another.
+    """
+    requested = int(points_per_target)
     available = {tid: np.flatnonzero(data.target_id == tid) for tid in active_ids}
-    order = {tid: ids[np.random.default_rng(_stable_seed(base_seed, trial, target_type, mode, tid)).permutation(len(ids))] for tid, ids in available.items()}
-    n = min(int(budget), sum(len(ids) for ids in available.values()))
-    quotas = {tid: 0 for tid in active_ids}
-    # One point per target is required whenever the budget permits it.
-    for tid in active_ids[:n]:
-        if len(order[tid]):
-            quotas[tid] = 1
-    remaining = n - sum(quotas.values())
-    while remaining:
-        candidates = [tid for tid in active_ids if quotas[tid] < len(order[tid])]
-        if not candidates:
-            break
-        tid = min(candidates, key=lambda x: (quotas[x], x))
-        quotas[tid] += 1; remaining -= 1
-    chosen = np.concatenate([order[tid][:quotas[tid]] for tid in active_ids if quotas[tid]]) if n else np.empty(0, dtype=int)
-    chosen.sort()
-    values = np.array([quotas[x] for x in active_ids], dtype=float)
-    audit = {"active_target_count": len(active_ids), "observed_target_count": int(sum(v > 0 for v in quotas.values())), "targets_with_zero_points": int(sum(v == 0 for v in quotas.values())), "points_per_target_min": int(values.min()) if len(values) else 0, "points_per_target_mean": float(values.mean()) if len(values) else 0.0, "points_per_target_max": int(values.max()) if len(values) else 0, "points_per_target_std": float(values.std()) if len(values) else 0.0, "points_per_target_cv": float(values.std() / values.mean()) if len(values) and values.mean() else 0.0, "quotas": quotas}
-    return chosen, audit
+    insufficient = {tid: int(len(ids)) for tid, ids in available.items() if len(ids) < requested}
+    audit = {"target_count": len(active_ids), "points_per_target": requested,
+             "total_points_expected": requested * len(active_ids),
+             "available_per_target": {tid: int(len(ids)) for tid, ids in available.items()},
+             "insufficient_targets": insufficient,
+             "sampling_valid": not insufficient}
+    if insufficient:
+        audit.update({"per_target_point_counts": {tid: 0 for tid in active_ids}, "total_points_actual": 0})
+        return np.empty(0, dtype=int), audit
+    chosen = []
+    for tid in active_ids:
+        order = available[tid][np.random.default_rng(_seed(base_seed, trial, target_type, layout_id, tid)).permutation(len(available[tid]))]
+        chosen.extend(order[:requested])
+    indices = np.asarray(sorted(chosen), dtype=int)
+    audit.update({"per_target_point_counts": {tid: requested for tid in active_ids}, "total_points_actual": int(len(indices))})
+    return indices, audit
 
 
 def subset_dataset(data: Dataset, indices: np.ndarray) -> Dataset:
     fields = ("lidar_points_m", "scan_indices", "pose_indices", "target_type", "target_id", "target_index", "plane_normals_w", "plane_points_w", "sphere_centers_w", "sphere_radii_m")
-    return replace(data, **{name: getattr(data, name)[indices] for name in fields}, retained_point_count=int(len(indices)))
-
-
-def _read(path: Path) -> list[dict]:
-    if not path.exists() or not path.stat().st_size: return []
-    frame = pd.read_csv(path)
-    return frame.drop_duplicates(KEYS, keep="last").to_dict("records")
-
-
-def _write(path: Path, rows: list[dict]) -> None:
-    tmp = path.with_suffix(".tmp")
-    pd.DataFrame(rows).to_csv(tmp, index=False, encoding="utf-8")
-    tmp.replace(path)
-
-
-def _status(data: Dataset, obs, cal, coverage: dict, config: dict) -> str:
-    if data.retained_point_count < int(config["dataset"].get("absolute_execution_minimum", 4)): return "below_execution_minimum"
-    if coverage["observed_target_count"] < coverage["active_target_count"]: return "insufficient_target_coverage"
-    if obs.jacobian_rows == 0: return "invalid_jacobian"
-    if obs.rank < int(config["dataset"].get("required_jacobian_rank", 6)): return "rank_deficient"
-    if obs.degenerate: return "ill_conditioned"
-    if not cal.optimizer_success: return "optimizer_failed"
-    if not np.all(np.isfinite(cal.final_x)): return "non_finite_solution"
-    return "eligible"
+    return replace(data, **{field: getattr(data, field)[indices] for field in fields}, retained_point_count=int(len(indices)))
 
 
 def _raw_jacobian(data: Dataset, x0: np.ndarray) -> np.ndarray | None:
-    """Finite-difference residual Jacobian before any optimizer damping/step."""
     try:
         from scipy.optimize._numdiff import approx_derivative
         return np.asarray(approx_derivative(lambda x: calibration_residuals(x, data), x0, method="3-point"), dtype=float)
-    except Exception:  # invalid Jacobians are trial data, not suite failures.
+    except Exception:
         return None
 
 
-def _skipped_calibration(x0: np.ndarray, data: Dataset, jacobian: np.ndarray | None, message: str) -> CalibrationResult:
+def _skipped(x0: np.ndarray, data: Dataset, jacobian: np.ndarray | None, reason: str) -> CalibrationResult:
     residual = calibration_residuals(x0, data)
-    return CalibrationResult(x0, x0.copy(), residual, residual.copy(), jacobian, False, -11, message, float(np.sum(residual**2) * .5), float("inf"), 0, 0.0)
+    return CalibrationResult(x0, x0.copy(), residual, residual.copy(), jacobian, False, -11, reason, float(np.sum(residual ** 2) / 2), float("inf"), 0, 0.0)
 
 
-def select_expansion_conditions(root: Path) -> list[tuple[str, str, int]]:
-    """Select deduplicated transition/recommendation budgets from screening data."""
-    recorded = root / "expansion_conditions.csv"
-    if recorded.exists():
-        audit = pd.read_csv(recorded)
-        return [(str(r.experiment_mode), str(r.target_type), int(r.point_budget)) for r in audit.itertuples(index=False)]
-    # The screening selection is invariant: later resume rows must never make
-    # a partially extended condition disappear from the expansion plan.
-    frame = pd.read_csv(root / "raw_trials.csv")
-    screening = frame.loc[frame["trial"] < 30].copy()
-    rows=[]
-    for (mode, kind, budget), g in screening.groupby(["experiment_mode","target_type","point_budget"]):
-        rows.append({"experiment_mode":mode,"target_type":kind,"point_budget":budget,"full_rank_rate":g.full_rank.mean(),"success_rate":g.success.mean()})
-    s=pd.DataFrame(rows); selected=[]
-    for (mode,kind), g in s.groupby(["experiment_mode","target_type"]):
-        g=g.sort_values("point_budget")
-        points={int(g.point_budget.iloc[-1])}
-        for column, threshold in [("full_rank_rate",.05),("full_rank_rate",.95),("success_rate",.5),("success_rate",.95)]:
-            hit=g.loc[g[column]>=threshold,"point_budget"]
-            if len(hit):
-                p=int(hit.iloc[0]); points.add(p)
-                previous=g.loc[g.point_budget < p,"point_budget"]
-                if len(previous): points.add(int(previous.iloc[-1]))
-        selected.extend((mode,kind,p) for p in sorted(points))
-    pd.DataFrame(selected,columns=["experiment_mode","target_type","point_budget"]).assign(target_trials=100).to_csv(root / "expansion_conditions.csv",index=False)
-    return selected
+def _read(path: Path) -> list[dict]:
+    return pd.read_csv(path).drop_duplicates(KEYS, keep="last").to_dict("records") if path.exists() and path.stat().st_size else []
 
 
-def run_point_count(config: dict, *, run_dir: Path, trials: int | None = None, resume: bool = False, finalize: bool = True, expansion_only: bool = False) -> Path:
-    spec = config["experiment"]["point_count_sensitivity_low_range"]
-    repetitions = int(trials or spec["screening_trials"])
-    plan = point_conditions(spec)
-    root = run_dir; root.mkdir(parents=True, exist_ok=True)
-    raw = root / "raw_trials.csv"; rows = _read(raw) if resume else []
-    if raw.exists() and not resume: raise FileExistsError(f"Use --resume for {raw}")
-    if expansion_only:
-        if not resume: raise ValueError("Key-condition expansion requires --resume.")
-        chosen=set(select_expansion_conditions(root)); plan=[item for item in plan if item in chosen]
-        # Earlier interrupted runner versions could reselect a different set
-        # after partial extension.  Preserve those rows separately and remove
-        # them from the formal raw table before resuming the canonical audit.
-        unexpected = [r for r in rows if int(r.get("trial", -1)) >= 30 and (str(r["experiment_mode"]), str(r["target_type"]), int(r["point_budget"])) not in chosen]
-        if unexpected:
-            pd.DataFrame(unexpected).to_csv(root / "superseded_expansion_rows.csv", index=False, encoding="utf-8")
-            rows = [r for r in rows if r not in unexpected]
-            _write(raw, rows)
-    done = {tuple(str(r[k]) for k in KEYS) for r in rows}; total = len(plan) * repetitions
-    (root / "experiment_config.json").write_text(json.dumps(config, ensure_ascii=False, default=str, indent=2), encoding="utf-8")
-    by_target: list[dict] = []
-    def progress(status: str):
-        payload = {"total_trials": total, "completed_trials": len(rows), "status": status, "updated_at": datetime.now(timezone.utc).isoformat()}
-        (root / "progress.json").write_text(json.dumps(payload, indent=2), encoding="utf-8"); (root / "heartbeat.txt").write_text(f"{payload['updated_at']} {len(rows)}/{total}\n", encoding="utf-8")
-    progress("running")
+def _write(path: Path, rows: list[dict]) -> None:
+    tmp = path.with_suffix(".tmp"); pd.DataFrame(rows).to_csv(tmp, index=False, encoding="utf-8"); tmp.replace(path)
+
+
+def _targets_for_expansion(root: Path) -> set[tuple[str, str, int]]:
+    saved = root / "summaries" / "expanded_conditions.csv"
+    if saved.exists():
+        frame = pd.read_csv(saved); return set(zip(frame.layout_id, frame.target_type, frame.points_per_target.astype(int)))
+    raw = pd.read_csv(root / "raw" / "trials.csv"); raw = raw.loc[raw.trial_id < 30]
+    chosen = set()
+    for (layout, kind), group in raw.groupby(["layout_id", "target_type"]):
+        rates = group.groupby("points_per_target").accuracy_success.mean().sort_index()
+        points = {4, 60}
+        for threshold in (.05, .5, .95):
+            hit = rates.index[rates >= threshold]
+            if len(hit): points.update([int(hit[0]), max(4, int(hit[0]) - 1)])
+        # Include the steepest success-rate transition and its predecessor.
+        delta = rates.diff().abs()
+        if delta.notna().any(): points.update([int(delta.idxmax()), max(4, int(delta.idxmax()) - 1)])
+        chosen.update((layout, kind, point) for point in points)
+    out = pd.DataFrame(sorted(chosen), columns=["layout_id", "target_type", "points_per_target"]); out["target_trials"] = 100
+    saved.parent.mkdir(parents=True, exist_ok=True); out.to_csv(saved, index=False, encoding="utf-8")
+    return chosen
+
+
+def run_points_per_target(config: dict, *, run_dir: Path, trials: int | None = None, resume: bool = False, expansion_only: bool = False) -> Path:
+    spec = config["experiment"]["points_per_target_sensitivity"]
+    root = run_dir
+    for child in ("configs", "raw", "summaries", "figures/zh", "figures/en", "reports/zh", "reports/en", "logs", "replay"):
+        (root / child).mkdir(parents=True, exist_ok=True)
+    raw_path = root / "raw" / "trials.csv"; rows = _read(raw_path) if resume else []
+    if raw_path.exists() and not resume: raise FileExistsError(f"Use --resume for {raw_path}")
+    levels = [int(v) for v in spec["points_per_target_values"]]
+    selected = _targets_for_expansion(root) if expansion_only else None
+    repetitions = int(trials or (spec["expanded_trials"] if expansion_only else spec["screening_trials"]))
+    if expansion_only and not resume: raise ValueError("Expansion requires --resume.")
+    (root / "configs" / "resolved_config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    done = {(str(r.layout_id), str(r.target_type), int(r.points_per_target), int(r.trial_id)) for r in pd.DataFrame(rows).itertuples(index=False)} if rows else set()
+    by_target = _read(root / "raw" / "per_target_points.csv") if resume else []
+    total = 4 * len(levels) * repetitions
+    def checkpoint(status: str) -> None:
+        (root / "logs" / "progress.json").write_text(json.dumps({"status": status, "rows": len(rows), "updated_at": datetime.now(timezone.utc).isoformat(), "planned": total}, indent=2), encoding="utf-8")
+    checkpoint("running")
     try:
-        for mode in ("minimal_point_limit", "full_layout_low_points"):
+        for layout_id in ("minimal_layout", "full_layout"):
+            target_count = int(spec[layout_id]["target_count"]); active_ids = [f"t{i}" for i in range(1, target_count + 1)]
             for kind in ("plane", "sphere"):
-                active_ids = [f"t{i}" for i in range(1, int(spec[mode]["target_count"]) + 1)]
-                budgets = [n for m, k, n in plan if m == mode and k == kind]
-                for trial in range(repetitions):
-                    needed = [budget for budget in budgets if tuple(str(x) for x in (mode, kind, budget, trial)) not in done]
-                    # Resume must not regenerate a full noisy scan solely to
-                    # discover that every budget for this trial is checkpointed.
-                    if not needed:
-                        continue
-                    seed = int(config["seed"]) + 1009 * trial
-                    trial_config = deepcopy(config); trial_config["targets"] = targets_for_mode(kind, mode, spec); trial_config["dataset"]["retained_points"] = 0
+                for trial_id in range(repetitions):
+                    needed = [m for m in levels if (not expansion_only or (layout_id, kind, m) in selected) and (layout_id, kind, m, trial_id) not in done]
+                    if not needed: continue
+                    seed = int(config["seed"]) + 1009 * trial_id
+                    trial_config = deepcopy(config); trial_config["targets"] = targets_for_layout(kind, layout_id, spec); trial_config["dataset"]["retained_points"] = 0
+                    # One physical scan/noise realization is reused by all m.
                     full = simulate_dataset(trial_config, seed)
-                    for budget in needed:
-                        key = (mode, kind, budget, trial)
-                        indices, coverage = nested_stratified_indices(full, budget, base_seed=int(config["seed"]), trial=trial, target_type=kind, mode=mode, active_ids=active_ids)
+                    initial = _initial_extrinsic(trial_config, full.true_extrinsic, seed); initial_x = initial.as_vector()
+                    for m in needed:
+                        indices, audit = nested_stratified_indices(full, m, base_seed=int(config["seed"]), trial=trial_id, target_type=kind, layout_id=layout_id, active_ids=active_ids)
                         data = subset_dataset(full, indices)
-                        initial = _initial_extrinsic(trial_config, data.true_extrinsic, seed)
-                        initial_x = initial.as_vector()
-                        raw_jacobian = _raw_jacobian(data, initial_x)
-                        obs = analyze_observability(raw_jacobian, trial_config)
-                        # Observability is a property of the raw data; do not
-                        # let an unobservable case enter an expensive solver.
-                        if obs.rank < int(trial_config["dataset"].get("required_jacobian_rank", 6)) or obs.degenerate:
-                            cal = _skipped_calibration(initial_x, data, raw_jacobian, f"pre_optimizer_{obs.message}")
-                        else:
-                            cal = calibrate_extrinsic(data, initial, trial_config)
-                        status = _status(data, obs, cal, coverage, trial_config)
+                        raw_jac = _raw_jacobian(data, initial_x) if audit["sampling_valid"] else None
+                        obs = analyze_observability(raw_jac, trial_config)
+                        reason = "" if audit["sampling_valid"] else "insufficient_points_per_target"
+                        if reason: cal = _skipped(initial_x, data, raw_jac, reason)
+                        elif obs.rank < 6: cal = _skipped(initial_x, data, raw_jac, "rank_deficient")
+                        elif obs.degenerate: cal = _skipped(initial_x, data, raw_jac, "ill_conditioned")
+                        else: cal = calibrate_extrinsic(data, initial, trial_config)
                         finite = bool(np.all(np.isfinite(cal.final_x)))
-                        row = {"experiment_mode": mode, "target_type": kind, "point_budget": budget, "trial": trial, "seed": seed, "available_valid_points": full.natural_hit_count, "used_valid_points": data.retained_point_count, **coverage, "jacobian_rows": obs.jacobian_rows, "jacobian_columns": obs.jacobian_columns, "jacobian_rank": obs.rank, "jacobian_rank_threshold": obs.rank_threshold, "jacobian_min_singular_value": obs.min_singular_value, "jacobian_max_singular_value": float(np.max(obs.singular_values)), "jacobian_condition_number": obs.condition_number, "full_rank": obs.rank >= int(trial_config["dataset"].get("required_jacobian_rank", 6)), "observability_status": status, "optimizer_success": bool(cal.optimizer_success), "solution_finite": finite, "comparison_eligible": status == "eligible", "success": status == "eligible", "failure_reason": "" if status == "eligible" else status, "runtime_seconds": cal.runtime_s, "rotation_error_deg": np.nan, "translation_error_mm": np.nan}
-                        if finite:
-                            from spatial_sync.transforms import rotation_error_deg
-                            row["rotation_error_deg"] = rotation_error_deg(cal.estimated_extrinsic.rotation, data.true_extrinsic.rotation)
-                            row["translation_error_mm"] = float(np.linalg.norm(cal.estimated_extrinsic.translation_m - data.true_extrinsic.translation_m) * 1000)
-                        rows.append(row); done.add(tuple(str(x) for x in key))
-                        for tid, q in coverage["quotas"].items(): by_target.append({"experiment_mode":mode,"target_type":kind,"point_budget":budget,"trial":trial,"target_id":tid,"used_points":q})
-                        _write(raw, rows)
-                        if len(rows) % 5 == 0: progress("running")
-        _write(root / "point_count_by_target.csv", by_target)
-        pd.DataFrame([{"experiment_mode":m,"target_type":k,"point_budget":n,"requested_budget":n} for m,k,n in plan]).to_csv(root / "point_count_budget_audit.csv", index=False)
-        progress("completed")
+                        converged = bool(cal.optimizer_success and finite)
+                        accuracy = bool(converged and not obs.degenerate and obs.rank >= 6)
+                        if not reason and not accuracy: reason = "optimizer_failed" if not converged else ("rank_deficient" if obs.rank < 6 else "ill_conditioned")
+                        rot = rotation_component_error_deg(cal.estimated_extrinsic.rotation, data.true_extrinsic.rotation) if finite else [np.nan] * 3
+                        trans = cal.estimated_extrinsic.translation_m - data.true_extrinsic.translation_m if finite else np.full(3, np.nan)
+                        sv = obs.scaled_singular_values
+                        row = {"experiment_id": "points_per_target_sensitivity", "trial_id": trial_id, "seed": seed, "target_type": kind, "layout_id": layout_id, "target_count": target_count, "points_per_target": m, "total_points_expected": audit["total_points_expected"], "total_points_actual": audit["total_points_actual"], "per_target_point_counts": json.dumps(audit["per_target_point_counts"], sort_keys=True), "scan_count": len(full.ins_positions_wi_m), "valid_full_scan_points": full.natural_hit_count, "residual_count": data.retained_point_count, "jacobian_rows": obs.jacobian_rows, "jacobian_cols": obs.jacobian_columns, "jacobian_rank": obs.rank, "minimum_singular_value": obs.scaled_min_singular_value, "maximum_singular_value": float(np.max(sv)), "condition_number": obs.scaled_condition_number, "rotation_scale_rad": 1.0, "translation_scale_m": "column_norm", "initial_cost": float(np.sum(cal.initial_residuals_m ** 2) / 2), "final_cost": cal.cost, "iteration_count": cal.nfev, "optimizer_converged": converged, "accuracy_success": accuracy, "failure_reason": reason, "rotation_error_deg": rotation_error_deg(cal.estimated_extrinsic.rotation, data.true_extrinsic.rotation) if finite else np.nan, "roll_error_deg": rot[0], "pitch_error_deg": rot[1], "yaw_error_deg": rot[2], "translation_error_m": float(np.linalg.norm(trans)) if finite else np.nan, "translation_error_mm": float(np.linalg.norm(trans) * 1000) if finite else np.nan, "translation_x_error_m": trans[0], "translation_y_error_m": trans[1], "translation_z_error_m": trans[2], "runtime_s": cal.runtime_s, "sampling_valid": audit["sampling_valid"], "insufficient_targets": json.dumps(audit["insufficient_targets"], sort_keys=True)}
+                        row.update({f"singular_value_{i + 1}": float(sv[i]) for i in range(6)})
+                        rows.append(row); done.add((layout_id, kind, m, trial_id))
+                        by_target.extend({"layout_id": layout_id, "target_type": kind, "trial_id": trial_id, "points_per_target": m, "target_id": tid, "used_points": count} for tid, count in audit["per_target_point_counts"].items())
+                        _write(raw_path, rows); _write(root / "raw" / "per_target_points.csv", by_target)
+                        if len(rows) % 20 == 0: checkpoint("running")
+        checkpoint("completed")
     except BaseException:
-        _write(raw, rows); (root / "fatal_error.log").write_text(traceback.format_exc(), encoding="utf-8"); progress("failed"); raise
-    return finalize_point_count(root, config) if finalize else root
+        _write(raw_path, rows); (root / "logs" / "fatal_error.log").write_text(traceback.format_exc(), encoding="utf-8"); checkpoint("failed"); raise
+    return finalize_points_per_target(root)
 
 
-def finalize_point_count(root: Path, config: dict | None = None) -> Path:
-    trials = pd.read_csv(root / "raw_trials.csv")
-    keys = ["experiment_mode", "target_type", "point_budget"]
-    summary = trials.groupby(keys, sort=False).agg(trial_count=("trial","count"), full_rank_rate=("full_rank","mean"), optimizer_success_rate=("optimizer_success","mean"), success_rate=("success","mean"), rotation_error_deg_median=("rotation_error_deg","median"), translation_error_mm_median=("translation_error_mm","median"), min_singular_value_median=("jacobian_min_singular_value","median"), condition_number_median=("jacobian_condition_number","median"), runtime_seconds_median=("runtime_seconds","median")).reset_index()
-    summary.to_csv(root / "observability_by_point_count.csv", index=False); summary.to_csv(root / "descriptive_statistics.csv", index=False)
-    trials.groupby([*keys,"failure_reason"], dropna=False).size().reset_index(name="count").to_csv(root / "failure_mechanism_summary.csv", index=False)
-    recs=[]
-    for (mode, kind), g in summary.groupby(["experiment_mode","target_type"]):
-        g=g.sort_values("point_budget"); recs.append({"experiment_mode":mode,"target_type":kind,"first_full_rank_point":_first(g,"full_rank_rate",1.0),"rank_95_point":_first(g,"full_rank_rate",.95),"success_95_point":_first(g,"success_rate",.95),"engineering_recommended_point":_first(g,"success_rate",.95)})
-    pd.DataFrame(recs).to_csv(root / "point_count_recommendations.csv", index=False)
-    pd.DataFrame(columns=["comparison","metric","p_value","method"]).to_csv(root / "statistical_comparisons.csv", index=False)
-    (root / "analysis_notes.md").write_text("# Analysis notes\n\nRates are calculated from all checkpointed trials; error summaries retain finite eligible solutions only.\n", encoding="utf-8")
-    (root / "minimum_point_observability_audit.md").write_text("# Minimum-point observability audit\n\nRaw residual Jacobian rank is evaluated before convergence acceptance.\n", encoding="utf-8")
-    _plots_and_reports(root, summary)
+def _stats(values: pd.Series, name: str) -> dict:
+    values = pd.to_numeric(values, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+    if values.empty: return {f"{name}_{s}": np.nan for s in ("mean", "median", "std", "iqr", "p05", "p25", "p75", "p95", "rmse", "min", "max")}
+    return {f"{name}_mean": values.mean(), f"{name}_median": values.median(), f"{name}_std": values.std(), f"{name}_iqr": values.quantile(.75)-values.quantile(.25), f"{name}_p05": values.quantile(.05), f"{name}_p25": values.quantile(.25), f"{name}_p75": values.quantile(.75), f"{name}_p95": values.quantile(.95), f"{name}_rmse": float(np.sqrt(np.mean(values ** 2))), f"{name}_min": values.min(), f"{name}_max": values.max()}
+
+
+def finalize_points_per_target(root: Path) -> Path:
+    raw = pd.read_csv(root / "raw" / "trials.csv"); keys = ["target_type", "layout_id", "target_count", "points_per_target"]
+    records = []
+    for values, group in raw.groupby(keys, sort=True):
+        row = dict(zip(keys, values)); row.update({"trial_count": len(group), "valid_trial_count": int(group.sampling_valid.sum()), "converged_count": int(group.optimizer_converged.sum()), "convergence_rate": group.optimizer_converged.mean(), "success_count": int(group.accuracy_success.sum()), "success_rate": group.accuracy_success.mean()})
+        for metric in ("rotation_error_deg", "translation_error_m", "translation_error_mm", "roll_error_deg", "pitch_error_deg", "yaw_error_deg", "translation_x_error_m", "translation_y_error_m", "translation_z_error_m", "minimum_singular_value", "condition_number", "runtime_s"): row.update(_stats(group.loc[group.accuracy_success, metric] if "error" in metric else group[metric], metric))
+        records.append(row)
+    summary = pd.DataFrame(records); summary.to_csv(root / "summaries" / "descriptive_statistics.csv", index=False, encoding="utf-8")
+    raw.groupby([*keys, "failure_reason"], dropna=False).size().reset_index(name="count").to_csv(root / "summaries" / "failure_summary.csv", index=False, encoding="utf-8")
+    checks = integrity_checks(raw, root / "raw" / "per_target_points.csv")
+    (root / "summaries" / "integrity_checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2), encoding="utf-8")
+    _plots_and_reports(root, raw, summary, checks)
     return root
 
 
-def backfill_component_metrics(config: dict, root: Path, *, resume: bool = True) -> Path:
-    """Deterministically replay formal successful trials for component errors.
-
-    This does not change the formal raw table or draw any new noise: seed,
-    scene, and target-stratified prefixes are reconstructed exactly from the
-    recorded condition keys.
-    """
-    raw = pd.read_csv(root / "raw_trials.csv")
-    target = root / "derived_component_metrics.csv"
-    old = pd.read_csv(target) if resume and target.exists() else pd.DataFrame()
-    done = set(zip(old.get("experiment_mode", []), old.get("target_type", []), old.get("point_budget", []), old.get("trial", []), strict=False))
-    spec = config["experiment"]["point_count_sensitivity_low_range"]
-    out = old.to_dict("records")
-    for (mode, kind, trial), group in raw.groupby(["experiment_mode", "target_type", "trial"], sort=False):
-        needed = group.loc[group["success"].fillna(False).astype(bool)]
-        needed = needed.loc[~needed.apply(lambda r: (r.experiment_mode, r.target_type, int(r.point_budget), int(r.trial)) in done, axis=1)]
-        if needed.empty:
-            continue
-        seed = int(config["seed"]) + 1009 * int(trial)
-        trial_config = deepcopy(config); trial_config["targets"] = targets_for_mode(str(kind), str(mode), spec); trial_config["dataset"]["retained_points"] = 0
-        full = simulate_dataset(trial_config, seed)
-        active = [f"t{i}" for i in range(1, int(spec[str(mode)]["target_count"]) + 1)]
-        initial = _initial_extrinsic(trial_config, full.true_extrinsic, seed)
-        for item in needed.itertuples(index=False):
-            budget = int(item.point_budget)
-            indices, _ = nested_stratified_indices(full, budget, base_seed=int(config["seed"]), trial=int(trial), target_type=str(kind), mode=str(mode), active_ids=active)
-            data = subset_dataset(full, indices)
-            calibration = calibrate_extrinsic(data, initial, trial_config)
-            from spatial_sync.transforms import rotation_component_error_deg
-            rot = rotation_component_error_deg(calibration.estimated_extrinsic.rotation, data.true_extrinsic.rotation)
-            trans = (calibration.estimated_extrinsic.translation_m - data.true_extrinsic.translation_m) * 1000.0
-            out.append({"experiment_mode": mode, "target_type": kind, "point_budget": budget, "trial": int(trial), "roll_error_deg": float(rot[0]), "pitch_error_deg": float(rot[1]), "yaw_error_deg": float(rot[2]), "tx_error_mm": float(trans[0]), "ty_error_mm": float(trans[1]), "tz_error_mm": float(trans[2])})
-        pd.DataFrame(out).to_csv(target, index=False, encoding="utf-8")
-    return target
+def integrity_checks(raw: pd.DataFrame, per_target_path: Path) -> dict:
+    per = pd.read_csv(per_target_path)
+    equal = per.used_points.eq(per.points_per_target).all()
+    totals = raw.total_points_actual.eq(raw.total_points_expected).where(raw.sampling_valid, raw.total_points_actual.eq(0)).all()
+    unique = not raw.duplicated(KEYS).any()
+    required = ["points_per_target", "target_count", "total_points_actual", "residual_count", "jacobian_rank", "failure_reason"]
+    # Empty failure_reason is the explicit, valid encoding of a successful run;
+    # pandas reads empty CSV cells as NaN unless it is normalized here.
+    missing = {field: int(raw[field].isna().sum()) for field in required if field != "failure_reason"}
+    missing["failure_reason"] = 0
+    return {"primary_key_unique": bool(unique), "required_missing_counts": missing, "equal_per_target_counts": bool(equal), "total_points_consistent": bool(totals), "rows": int(len(raw)), "all_passed": bool(unique and equal and totals and not any(missing.values()))}
 
 
-def _first(g: pd.DataFrame, column: str, threshold: float):
-    x=g.loc[g[column]>=threshold,"point_budget"]
-    return int(x.iloc[0]) if len(x) else np.nan
-
-
-def _plots_and_reports(root: Path, summary: pd.DataFrame) -> None:
+def _plots_and_reports(root: Path, raw: pd.DataFrame, summary: pd.DataFrame, checks: dict) -> None:
     import matplotlib; matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib import font_manager
-    simhei = Path("C:/Windows/Fonts/simhei.ttf")
-    times = Path("C:/Windows/Fonts/times.ttf")
-    if simhei.exists(): font_manager.fontManager.addfont(str(simhei))
-    if times.exists(): font_manager.fontManager.addfont(str(times))
-    for lang, labels in {"en":("Point budget","Rate","Low-point sensitivity"), "zh":("有效点数","比例","低点数敏感性")}.items():
-        folder=root/"analysis_figures"/lang; folder.mkdir(parents=True, exist_ok=True)
-        for metric, ylabel in [("full_rank_rate",labels[1]),("optimizer_success_rate",labels[1]),("success_rate",labels[1]),("rotation_error_deg_median","deg"),("translation_error_mm_median","mm"),("min_singular_value_median","min singular value"),("condition_number_median","condition number"),("runtime_seconds_median","s")]:
-            fig, ax=plt.subplots(figsize=(7,7));
-            font = "SimHei" if lang == "zh" and simhei.exists() else ("Times New Roman" if times.exists() else "DejaVu Sans")
-            for (mode, kind), g in summary.groupby(["experiment_mode","target_type"]): ax.plot(g.point_budget,g[metric],marker="o",label=f"{mode}: {kind}")
-            ax.axvline(4,color="k",linestyle="--"); ax.axvline(60,color="gray",linestyle=":"); ax.set_xlabel(labels[0],fontsize=18,fontname=font); ax.set_ylabel(ylabel,fontsize=18,fontname=font); ax.set_title(labels[2],fontsize=18,fontname=font); ax.legend(fontsize=9,prop={"family":font}); fig.tight_layout(); fig.savefig(folder/f"{metric}_{lang}.png",dpi=300,bbox_inches="tight"); plt.close(fig)
-        component_path = root / "derived_component_metrics.csv"
-        if component_path.exists():
-            components = pd.read_csv(component_path)
-            component_summary = components.groupby(["experiment_mode", "target_type", "point_budget"], sort=False).median(numeric_only=True).reset_index()
-            for name, metrics, unit in [("rotation_components", ["roll_error_deg", "pitch_error_deg", "yaw_error_deg"], "deg"), ("translation_components", ["tx_error_mm", "ty_error_mm", "tz_error_mm"], "mm")]:
-                fig, ax = plt.subplots(figsize=(7, 7))
-                for metric in metrics:
-                    for (mode, kind), g in component_summary.groupby(["experiment_mode", "target_type"]):
-                        ax.plot(g.point_budget, g[metric], marker="o", label=f"{mode}: {kind}: {metric}")
-                ax.axvline(4, color="k", linestyle="--"); ax.axvline(60, color="gray", linestyle=":")
-                ax.set_xlabel(labels[0], fontsize=18, fontname=font); ax.set_ylabel(unit, fontsize=18, fontname=font); ax.set_title(labels[2], fontsize=18, fontname=font); ax.legend(fontsize=7, prop={"family":font}); fig.tight_layout(); fig.savefig(folder/f"{name}_{lang}.png", dpi=300, bbox_inches="tight"); plt.close(fig)
-        balance_path = root / "point_count_by_target.csv"
-        if balance_path.exists():
-            balance = pd.read_csv(balance_path).groupby(["experiment_mode", "target_type", "point_budget"], sort=False)["used_points"].std().fillna(0).reset_index()
+    for path in (Path("C:/Windows/Fonts/simhei.ttf"), Path("C:/Windows/Fonts/times.ttf")):
+        if path.exists(): font_manager.fontManager.addfont(str(path))
+    # The remote publication workstation supplies both fonts.  Keep the font
+    # selection explicit so Chinese text is never silently substituted there.
+    plt.rcParams["font.family"] = "Times New Roman"
+    plt.rcParams["axes.unicode_minus"] = False
+    labels = {"en": ("Valid Points per Target", "Points-per-target sensitivity", "Times New Roman"), "zh": ("每靶标有效点数", "每靶标点数敏感性", "SimHei")}
+    plots = [("rotation_error_deg_median", "Rotation error (deg)", "总旋转误差 (deg)", "tab:blue"), ("translation_error_mm_median", "Translation error (mm)", "总平移误差 (mm)", "tab:orange"), ("convergence_rate", "Convergence rate", "收敛率", "tab:blue"), ("success_rate", "Success rate", "成功率", "tab:blue"), ("minimum_singular_value_median", "Minimum singular value", "最小奇异值", "tab:blue"), ("condition_number_median", "Condition number", "条件数", "tab:blue"), ("runtime_s_median", "Runtime (s)", "运行时间 (s)", "tab:blue")]
+    for lang, (xlabel, title, font) in labels.items():
+        folder = root / "figures" / lang
+        plt.rcParams["font.family"] = font
+        for metric, en, zh, color in plots:
             fig, ax = plt.subplots(figsize=(7, 7))
-            for (mode, kind), g in balance.groupby(["experiment_mode", "target_type"]): ax.plot(g.point_budget, g.used_points, marker="o", label=f"{mode}: {kind}")
-            ax.set_xlabel(labels[0], fontsize=18, fontname=font); ax.set_ylabel("Points per target standard deviation" if lang == "en" else "逐靶标点数标准差", fontsize=18, fontname=font); ax.set_title(labels[2], fontsize=18, fontname=font); ax.legend(fontsize=9, prop={"family":font}); fig.tight_layout(); fig.savefig(folder/f"target_balance_{lang}.png", dpi=300, bbox_inches="tight"); plt.close(fig)
-        recommendations = pd.read_csv(root / "point_count_recommendations.csv")
-        key = summary.loc[(summary["experiment_mode"] == "minimal_point_limit") & summary["point_budget"].isin([4, 5, 6, 7]), ["target_type", "point_budget", "trial_count", "full_rank_rate", "success_rate", "rotation_error_deg_median", "translation_error_mm_median"]]
-        table = key.to_csv(index=False)
-        recommendation_table = recommendations.to_csv(index=False)
-        if lang == "zh":
-            body = f"""# 4–60 点低点数敏感性与可观测性实验
+            for (layout, kind), g in summary.groupby(["layout_id", "target_type"]): ax.plot(g.points_per_target, g[metric], color=color, marker="o", label=f"{layout} / {kind}")
+            ax.set(xlabel=xlabel, ylabel=en if lang == "en" else zh, title=title); ax.legend(fontsize=8); fig.tight_layout()
+            fig.savefig(folder / f"{metric}.png", dpi=300, bbox_inches="tight"); fig.savefig(folder / f"{metric}.pdf", bbox_inches="tight"); plt.close(fig)
+        # Component plots and equal-total control are derived from the same raw table.
+        for filename, metrics, ylabel in (("rotation_components", ["roll_error_deg", "pitch_error_deg", "yaw_error_deg"], "deg"), ("translation_components", ["translation_x_error_m", "translation_y_error_m", "translation_z_error_m"], "m")):
+            fig, ax = plt.subplots(figsize=(7, 7))
+            for metric in metrics:
+                g = raw.loc[raw.accuracy_success].groupby("points_per_target")[metric].median(); ax.plot(g.index, g.values, marker="o", label=metric)
+            ax.set(xlabel=xlabel, ylabel=ylabel, title=title); ax.legend(); fig.tight_layout(); fig.savefig(folder / f"{filename}.png", dpi=300, bbox_inches="tight"); fig.savefig(folder / f"{filename}.pdf", bbox_inches="tight"); plt.close(fig)
+        fig, ax = plt.subplots(figsize=(7, 7));
+        for count, g in summary.groupby("target_count"): ax.scatter(g.target_count * g.points_per_target, g.rotation_error_deg_median, label=f"{count} targets")
+        ax.set(xlabel="Total points" if lang == "en" else "总点数", ylabel="Rotation error (deg)" if lang == "en" else "总旋转误差 (deg)", title=title); ax.legend(); fig.tight_layout(); fig.savefig(folder / "equal_total_points_control.png", dpi=300, bbox_inches="tight"); fig.savefig(folder / "equal_total_points_control.pdf", bbox_inches="tight"); plt.close(fig)
+    for lang in labels:
+        text = (f"# 每靶标有效点数敏感性实验\n\n本实验横坐标是**每个靶标参与优化的有效点数**，而不是整个场景的总点数。对 {len(raw)} 条记录，完整性检查：`{json.dumps(checks, ensure_ascii=False)}`。每个 trial 先执行完整 LiDAR 光线追踪、角度/距离噪声和有限目标交点，再按 target_id 使用确定性嵌套前缀。旧 4–60 实验是总点数预算，不能与本结果直接混用。\n\n结果、图表与 1/sqrt(m) 拟合应以 `summaries/descriptive_statistics.csv` 为准；扩展条件由初筛成功率跃迁自动选取。\n" if lang == "zh" else f"# Points-per-target sensitivity experiment\n\nThe horizontal axis is **valid points per target**, not total scene points. There are {len(raw)} records; integrity check: `{json.dumps(checks)}`. Every trial first performs full LiDAR ray tracing, angular/range noise and finite-target intersections, then applies deterministic target_id-stratified nested prefixes. The legacy 4–60 experiment used a total-point budget and is not directly comparable.\n\nUse `summaries/descriptive_statistics.csv` for results, figures and 1/sqrt(m) fitting; key expansions are selected from screening success-rate transitions.\n")
+        (root / "reports" / lang / f"experiment_report_{lang}.md").write_text(text, encoding="utf-8")
 
-## 目的与模型
 
-平面和已知半径球体均对每个有效扫描点产生一个标量残差；待估外参为 6 自由度。可观测性使用优化前原始残差 Jacobian 的数值秩、奇异值和条件数判定，不使用阻尼或正则化 Hessian。每个预算由按 `target_id` 分层的确定性嵌套前缀采样得到。
-
-## 数据完整性
-
-正式表 `raw_trials.csv` 包含 {int(summary.trial_count.sum())} 条记录；筛选条件为 30 次，自动选出的 10 个关键条件为 100 次。统计与图均来自同一原始表。误追加的中间恢复行被独立保存至 `superseded_expansion_rows.csv`，未参与正式统计。
-
-## 极限点数结果
-
-下表给出 4–7 点的真实统计：
-
-```csv
-{table}```
-
-平面在 6 点首次满秩；球体在 6 点已接近满秩，但 7 点首次达到 100% 满秩和成功。工程推荐采用 `point_count_recommendations.csv`：
-
-```csv
-{recommendation_table}```
-
-## 图表与限制
-
-`analysis_figures/zh/` 与 `analysis_figures/en/` 使用相同原始数据、坐标和 300 dpi 输出。4 点执行下限及 60 点历史门槛以竖线标示。极低点数的无成功样本不被绘制为零误差。
-"""
-        else:
-            body = f"""# 4–60 point low-count sensitivity and observability experiment
-
-## Purpose and model
-
-Each plane point and each known-radius sphere point contributes one scalar residual; the extrinsic has six degrees of freedom. Observability is evaluated from the numerical rank, singular values, and condition number of the pre-optimizer raw residual Jacobian, without damped or regularized Hessians. Each budget is a deterministic target-stratified nested prefix.
-
-## Data integrity
-
-The formal `raw_trials.csv` contains {int(summary.trial_count.sum())} records. Screening conditions have 30 trials and the ten automatically selected key conditions have 100 trials. Statistics and figures use this same raw table. Erroneous intermediate resume rows are retained separately in `superseded_expansion_rows.csv` and excluded from formal statistics.
-
-## Minimal-point results
-
-The measured 4–7 point statistics are:
-
-```csv
-{table}```
-
-Planes first reach full rank at six points. Spheres are nearly full rank at six points, while seven points are the first point count with both 100% full rank and success. Engineering recommendations are:
-
-```csv
-{recommendation_table}```
-
-## Figures and limitations
-
-`analysis_figures/en/` and `analysis_figures/zh/` share raw data, axes and 300 dpi settings. The four-point execution minimum and historical 60-point threshold are vertical markers. No-success low-count cases are not plotted as zero error.
-"""
-        (root/f"report_{lang}.md").write_text(body, encoding="utf-8")
+# Backward-compatible import names for external scripts; the legacy config is
+# intentionally rejected so ambiguous global budgets cannot be run by accident.
+def run_point_count(config: dict, **kwargs):
+    if "points_per_target_sensitivity" not in config.get("experiment", {}):
+        raise ValueError("Deprecated global point_count configuration: use points_per_target_sensitivity.yaml.")
+    return run_points_per_target(config, **kwargs)

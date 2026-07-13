@@ -35,13 +35,13 @@ def main(argv: list[str] | None = None) -> int:
     phase.add_argument("--resume", action="store_true")
     finalize_phase = sub.add_parser("finalize-phase1", help="Regenerate phase-1 summaries, figures, and reports.")
     finalize_phase.add_argument("path")
-    point = sub.add_parser("run-point-count", help="Run the 4--60 point observability experiment.")
+    point = sub.add_parser("run-points-per-target", help="Run the 4--60 valid-points-per-target sensitivity experiment.")
     point.add_argument("path")
     point.add_argument("--trials", type=int)
     point.add_argument("--output-dir", required=True)
     point.add_argument("--resume", action="store_true")
     point.add_argument("--expand-key-conditions", action="store_true")
-    finalize_point = sub.add_parser("finalize-point-count", help="Regenerate low-point analyses and reports.")
+    finalize_point = sub.add_parser("finalize-points-per-target", help="Regenerate points-per-target analyses and reports.")
     finalize_point.add_argument("path")
     backfill_point = sub.add_parser("backfill-point-components", help="Replay formal trials to derive component errors.")
     backfill_point.add_argument("config")
@@ -85,15 +85,15 @@ def main(argv: list[str] | None = None) -> int:
         output = finalize_phase1(Path(args.path))
         print(f"phase-1 finalized: {output}")
         return 0
-    if args.command == "run-point-count":
-        from spatial_sync.point_count import run_point_count
-        output = run_point_count(resolve_config(args.path), run_dir=Path(args.output_dir), trials=args.trials, resume=args.resume, expansion_only=args.expand_key_conditions)
-        print(f"point-count complete: {output}")
+    if args.command == "run-points-per-target":
+        from spatial_sync.point_count import run_points_per_target
+        output = run_points_per_target(resolve_config(args.path), run_dir=Path(args.output_dir), trials=args.trials, resume=args.resume, expansion_only=args.expand_key_conditions)
+        print(f"points-per-target complete: {output}")
         return 0
-    if args.command == "finalize-point-count":
-        from spatial_sync.point_count import finalize_point_count
-        output = finalize_point_count(Path(args.path))
-        print(f"point-count finalized: {output}")
+    if args.command == "finalize-points-per-target":
+        from spatial_sync.point_count import finalize_points_per_target
+        output = finalize_points_per_target(Path(args.path))
+        print(f"points-per-target finalized: {output}")
         return 0
     if args.command == "backfill-point-components":
         from spatial_sync.point_count import backfill_component_metrics
