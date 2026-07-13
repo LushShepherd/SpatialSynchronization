@@ -54,7 +54,10 @@ def _plots(raw: pd.DataFrame, folder: Path) -> None:
                 d = raw[raw.experiment == exp]
                 fig, ax = plt.subplots(figsize=(6, 6))
                 levels = list(dict.fromkeys(d.level.astype(str)))
-                ax.boxplot([d[d.level.astype(str) == item][metric] for item in levels], tick_labels=levels, patch_artist=True, boxprops={"facecolor": color, "alpha": .3})
+                if levels:
+                    ax.boxplot([d[d.level.astype(str) == item][metric] for item in levels], tick_labels=levels, patch_artist=True, boxprops={"facecolor": color, "alpha": .3})
+                else:
+                    ax.text(.5, .5, "No data", ha="center", va="center")
                 ax.set_xlabel("条件" if language == "zh" else parameter); ax.set_ylabel(ylabel if language == "en" else ("旋转误差 (deg)" if metric.startswith("rotation") else "平移误差 (mm)")); ax.tick_params(axis="x", rotation=55); fig.tight_layout()
                 fig.savefig(folder / f"{exp}_{metric}_{language}.png", dpi=300, bbox_inches="tight"); plt.close(fig)
 
