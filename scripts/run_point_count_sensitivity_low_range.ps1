@@ -1,0 +1,15 @@
+param([switch]$Resume)
+$ErrorActionPreference = 'Stop'
+$root = 'E:\LXH\Source\repos\SpatialSynchronization'
+$out = Join-Path $root 'outputs\point_count_sensitivity_low_range'
+Set-Location -LiteralPath $root
+$null = New-Item -ItemType Directory -Force -Path $out
+$env:PYTHONUNBUFFERED = '1'; $env:MPLBACKEND = 'Agg'
+$sha = git rev-parse HEAD
+$hash = (Get-FileHash 'configs\experiments\point_count_sensitivity_low_range.yaml' -Algorithm SHA256).Hash
+"git_sha=$sha`nconfig_sha256=$hash`ncommand=run-point-count" | Set-Content -LiteralPath (Join-Path $out 'launch_metadata.txt') -Encoding UTF8
+try {
+  & '.\.venv\Scripts\python.exe' -m spatial_sync.cli run-point-count 'configs\experiments\point_count_sensitivity_low_range.yaml' --output-dir $out $(if ($Resume) {'--resume'}) *>&1 | Tee-Object -FilePath (Join-Path $out 'run.log')
+  $LASTEXITCODE | Set-Content -LiteralPath (Join-Path $out 'exit_code.txt')
+  exit $LASTEXITCODE
+} catch { $_ | Out-File (Join-Path $out 'fatal_error.log'); throw }

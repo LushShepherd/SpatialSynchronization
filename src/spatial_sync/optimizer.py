@@ -40,7 +40,10 @@ def calibrate_extrinsic(dataset: Dataset, initial: Extrinsic, config: dict) -> C
     initial_residual = calibration_residuals(x0, dataset)
     opt = config["optimization"]
     start = perf_counter()
-    if dataset.retained_point_count < int(config["dataset"].get("min_valid_points", 6)):
+    # ``min_valid_points`` remains a legacy engineering recommendation.  It is
+    # intentionally not an execution gate for the low-point observability study.
+    execution_minimum = int(config["dataset"].get("absolute_execution_minimum", config["dataset"].get("min_valid_points", 6)))
+    if dataset.retained_point_count < execution_minimum:
         return CalibrationResult(
             initial_x=x0,
             final_x=x0.copy(),
@@ -49,7 +52,7 @@ def calibrate_extrinsic(dataset: Dataset, initial: Extrinsic, config: dict) -> C
             jacobian=None,
             optimizer_success=False,
             status=-10,
-            message="insufficient_valid_points",
+            message="below_execution_minimum",
             cost=float(np.sum(initial_residual**2) * 0.5),
             optimality=float("inf"),
             nfev=0,

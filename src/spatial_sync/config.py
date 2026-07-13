@@ -70,6 +70,10 @@ def validate_config(config: dict) -> None:
         raise ValueError("run.trials_per_level must be at least one.")
     if int(config["dataset"].get("min_valid_points", 6)) < 6:
         raise ValueError("dataset.min_valid_points must be at least six.")
+    if int(config["dataset"].get("absolute_execution_minimum", config["dataset"].get("min_valid_points", 6))) < 1:
+        raise ValueError("dataset.absolute_execution_minimum must be positive.")
+    if int(config["dataset"].get("required_jacobian_rank", 6)) != 6:
+        raise ValueError("dataset.required_jacobian_rank must equal the six extrinsic degrees of freedom.")
 
 
 def write_yaml(path: Path, data: dict) -> None:

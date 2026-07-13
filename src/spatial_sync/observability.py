@@ -10,6 +10,9 @@ import numpy as np
 @dataclass(frozen=True)
 class ObservabilityResult:
     rank: int
+    rank_threshold: float
+    jacobian_rows: int
+    jacobian_columns: int
     singular_values: np.ndarray
     scaled_singular_values: np.ndarray
     information_eigenvalues: np.ndarray
@@ -32,7 +35,10 @@ def analyze_observability(jacobian: np.ndarray | None, config: dict) -> Observab
     col_norm[col_norm <= 1.0e-12] = 1.0
     scaled_jac = jacobian / col_norm
     scaled = _six(np.linalg.svd(scaled_jac, compute_uv=False))
-    rank = int(np.linalg.matrix_rank(scaled_jac, tol=float(obs_cfg.get("rank_tolerance", 1.0e-8))))
+    # Data observability is defined on the *raw residual Jacobian*, never on a
+    # scaled/regularized Hessian.  Scaled values are retained only as diagnostics.
+    rank_threshold = float(obs_cfg.get("rank_tolerance", 1.0e-8))
+    rank = int(np.linalg.matrix_rank(jacobian, tol=rank_threshold))
     min_sv = float(np.min(singular))
     scaled_min = float(np.min(scaled))
     condition = _condition(singular, float(obs_cfg.get("finite_condition_cap", 1.0e30)))
@@ -41,7 +47,8 @@ def analyze_observability(jacobian: np.ndarray | None, config: dict) -> Observab
     info = 0.5 * (info + info.T)
     eig = np.clip(np.linalg.eigvalsh(info), 0.0, None)
     reasons: list[str] = []
-    if rank < 6:
+    required_rank = int(config["dataset"].get("required_jacobian_rank", 6))
+    if rank < required_rank:
         reasons.append(f"rank_deficient_{rank}")
     if scaled_condition >= float(obs_cfg.get("weak_condition_number", 1.0e8)):
         reasons.append("ill_conditioned")
@@ -49,6 +56,9 @@ def analyze_observability(jacobian: np.ndarray | None, config: dict) -> Observab
         reasons.append("small_min_singular")
     return ObservabilityResult(
         rank=rank,
+        rank_threshold=rank_threshold,
+        jacobian_rows=int(jacobian.shape[0]),
+        jacobian_columns=int(jacobian.shape[1]),
         singular_values=singular,
         scaled_singular_values=scaled,
         information_eigenvalues=eig,
@@ -66,6 +76,9 @@ def _invalid(message: str) -> ObservabilityResult:
     zeros = np.zeros(6)
     return ObservabilityResult(
         rank=0,
+        rank_threshold=0.0,
+        jacobian_rows=0,
+        jacobian_columns=0,
         singular_values=zeros,
         scaled_singular_values=zeros,
         information_eigenvalues=zeros,
