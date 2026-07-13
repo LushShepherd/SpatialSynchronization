@@ -2,7 +2,7 @@ param([int]$Trials = 30, [switch]$Resume)
 $ErrorActionPreference = 'Stop'
 $repo = 'E:\LXH\Source\repos\SpatialSynchronization'
 $python = Join-Path $repo '.venv\Scripts\python.exe'
-$output = Join-Path $repo 'outputs\geometry_screening_phase1_adaptive_points'
+$output = Join-Path $repo 'outputs\geometry_screening_phase1_adaptive_points_v2'
 $logs = Join-Path $output 'launcher_logs'
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
