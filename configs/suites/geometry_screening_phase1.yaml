@@ -1,0 +1,4 @@
+inherits: ../experiments/geometry_screening_phase1.yaml
+suite:
+  name: geometry_screening_phase1
+  experiments: []

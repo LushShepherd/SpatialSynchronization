@@ -25,6 +25,13 @@ def main(argv: list[str] | None = None) -> int:
     run_suite.add_argument("path")
     run_suite.add_argument("--output-dir")
     run_suite.add_argument("--no-latest", action="store_true")
+    phase = sub.add_parser("run-phase1", help="Run phase-1 geometry screening.")
+    phase.add_argument("path")
+    phase.add_argument("--experiment", choices=["type", "count", "size"])
+    phase.add_argument("--trials", type=int)
+    phase.add_argument("--mode", action="append", choices=["same_scans", "equal_valid_points"])
+    phase.add_argument("--output-dir")
+    phase.add_argument("--resume", action="store_true")
     _path_cmd(sub, "summarize", "Recompute summaries for an output directory.")
     _path_cmd(sub, "plot", "Regenerate figures for an output directory.")
     _path_cmd(sub, "report", "Regenerate report for an output directory.")
@@ -52,6 +59,11 @@ def main(argv: list[str] | None = None) -> int:
             update_latest_link=not args.no_latest,
         )
         print(f"suite complete: {output}")
+        return 0
+    if args.command == "run-phase1":
+        from spatial_sync.phase1 import run_phase1
+        output = run_phase1(resolve_config(args.path), selected=args.experiment, trials=args.trials, modes=args.mode, run_dir=Path(args.output_dir) if args.output_dir else None, resume=args.resume)
+        print(f"phase-1 complete: {output}")
         return 0
     if args.command == "summarize":
         import pandas as pd
