@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: plane_count
+  factor: targets.scene_name
+  levels: [one_plane, two_planes, three_planes, four_planes, six_planes, eight_planes]

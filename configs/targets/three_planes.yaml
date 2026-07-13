@@ -1,0 +1,25 @@
+targets:
+  scene_name: three_planes
+  planes:
+    - id: front_plane
+      center_m: [5.0, 0.0, 1.4]
+      normal: [-1.0, 0.0, 0.0]
+      u_axis: [0.0, 1.0, 0.0]
+      v_axis: [0.0, 0.0, 1.0]
+      width_m: 4.0
+      height_m: 3.0
+    - id: left_plane
+      center_m: [4.0, -2.0, 1.3]
+      normal: [0.0, 1.0, 0.0]
+      u_axis: [1.0, 0.0, 0.0]
+      v_axis: [0.0, 0.0, 1.0]
+      width_m: 4.0
+      height_m: 3.0
+    - id: floor_plane
+      center_m: [4.0, 0.0, 0.35]
+      normal: [0.0, 0.0, 1.0]
+      u_axis: [1.0, 0.0, 0.0]
+      v_axis: [0.0, 1.0, 0.0]
+      width_m: 4.0
+      height_m: 4.0
+  spheres: []

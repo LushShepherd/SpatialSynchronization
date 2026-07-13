@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+suite:
+  name: screening
+  experiments:
+    - ../experiments/range_noise.yaml

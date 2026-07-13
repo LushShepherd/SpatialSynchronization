@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: range_noise
+  factor: noise.lidar.range_std_mm
+  levels: [0.0, 1.0, 3.0, 5.0, 10.0, 20.0]

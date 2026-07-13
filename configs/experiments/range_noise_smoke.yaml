@@ -1,0 +1,6 @@
+inherits: ../profiles/smoke.yaml
+
+experiment:
+  name: range_noise_smoke
+  factor: noise.lidar.range_std_mm
+  levels: [0.0, 3.0]

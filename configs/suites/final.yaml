@@ -1,0 +1,12 @@
+inherits: ../profiles/final.yaml
+
+suite:
+  name: final
+  experiments:
+    - ../experiments/range_noise.yaml
+    - ../experiments/angular_noise_horizontal.yaml
+    - ../experiments/angular_noise_vertical.yaml
+    - ../experiments/angular_noise_coupled.yaml
+    - ../experiments/ins_attitude_noise.yaml
+    - ../experiments/ins_position_noise.yaml
+    - ../experiments/sphere_radius.yaml

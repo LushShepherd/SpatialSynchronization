@@ -1,0 +1,19 @@
+inherits: ../profiles/smoke.yaml
+
+noise:
+  lidar:
+    range_std_mm: 0.0
+    horizontal_angle_std_deg: 0.0
+    vertical_angle_std_deg: 0.0
+  ins:
+    sample_hz: 200.0
+    position_std_mm: 0.0
+    attitude_std_deg: 0.0
+
+experiment:
+  name: ideal_recovery
+  factor: none
+  levels: [0]
+
+run:
+  trials_per_level: 1

@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: scan_budget
+  factor: poses.total_scan_budget
+  levels: [4, 8, 16, 32]

@@ -1,0 +1,84 @@
+"""Command-line interface for the static calibration simulator."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+from pathlib import Path
+
+from spatial_sync.config import resolve_config
+from spatial_sync.experiments import run_experiment_config, run_suite_config
+from spatial_sync.metrics import rank_factors, summarize_trials
+from spatial_sync.model_checks import write_model_check_outputs
+from spatial_sync.plotting import generate_all_plots
+from spatial_sync.reporting import generate_report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="spatial_sync")
+    parser.add_argument("--log-level", default="INFO")
+    sub = parser.add_subparsers(dest="command", required=True)
+    _path_cmd(sub, "validate-config", "Validate and resolve a YAML config.")
+    _path_cmd(sub, "test-model", "Run deterministic physical-model checks.")
+    _path_cmd(sub, "run", "Run one experiment config.")
+    run_suite = sub.add_parser("run-suite", help="Run a suite config.")
+    run_suite.add_argument("path")
+    run_suite.add_argument("--output-dir")
+    run_suite.add_argument("--no-latest", action="store_true")
+    _path_cmd(sub, "summarize", "Recompute summaries for an output directory.")
+    _path_cmd(sub, "plot", "Regenerate figures for an output directory.")
+    _path_cmd(sub, "report", "Regenerate report for an output directory.")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=getattr(logging, str(args.log_level).upper()), format="%(levelname)s %(message)s")
+
+    if args.command == "validate-config":
+        config = resolve_config(args.path)
+        print(f"valid: {config.get('_config_path', args.path)}")
+        return 0
+    if args.command == "test-model":
+        config = resolve_config(args.path)
+        output = write_model_check_outputs(config)
+        print(f"model verification passed: {output}")
+        return 0
+    if args.command == "run":
+        config = resolve_config(args.path)
+        output = run_experiment_config(config)
+        print(f"run complete: {output}")
+        return 0
+    if args.command == "run-suite":
+        output = run_suite_config(
+            args.path,
+            run_dir=Path(args.output_dir) if args.output_dir else None,
+            update_latest_link=not args.no_latest,
+        )
+        print(f"suite complete: {output}")
+        return 0
+    if args.command == "summarize":
+        import pandas as pd
+
+        root = Path(args.path)
+        trials = pd.read_csv(root / "trials.csv")
+        summary = summarize_trials(trials)
+        summary.to_csv(root / "summaries.csv", index=False, encoding="utf-8")
+        ranking = rank_factors(summary)
+        ranking.to_csv(root / "factor_rankings.csv", index=False, encoding="utf-8")
+        print(f"summarized: {root}")
+        return 0
+    if args.command == "plot":
+        paths = generate_all_plots(Path(args.path))
+        print(f"plots: {len(paths)}")
+        return 0
+    if args.command == "report":
+        output = generate_report(Path(args.path))
+        print(f"report: {output}")
+        return 0
+    raise AssertionError(args.command)
+
+
+def _path_cmd(sub, name: str, help_text: str) -> None:
+    cmd = sub.add_parser(name, help=help_text)
+    cmd.add_argument("path")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: ins_attitude_noise
+  factor: noise.ins.attitude_std_deg
+  levels: [0.0, 0.005, 0.01, 0.02, 0.05, 0.1]

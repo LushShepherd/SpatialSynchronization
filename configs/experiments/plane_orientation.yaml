@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: plane_orientation
+  factor: targets.scene_name
+  levels: [orthogonal_planes, deployable_tilted_planes, nearly_parallel_planes, weak_diversity_planes]

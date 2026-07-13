@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: angular_interval
+  factor: scanner.horizontal_interval_deg
+  levels: [0.05, 0.1, 0.2, 0.5]

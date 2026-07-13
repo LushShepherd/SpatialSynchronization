@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: field_vs_pose
+  factor: experiment_design.field_pose_case
+  levels: [baseline_field_baseline_poses, improved_field_baseline_poses, baseline_field_improved_poses, improved_field_improved_poses]

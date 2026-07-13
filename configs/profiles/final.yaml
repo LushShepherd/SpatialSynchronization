@@ -1,0 +1,5 @@
+inherits: ../baseline.yaml
+
+run:
+  trials_per_level: 100
+  output_root: outputs

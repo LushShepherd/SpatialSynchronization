@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: target_survey_uncertainty_extension_disabled
+  factor: none
+  levels: [disabled]

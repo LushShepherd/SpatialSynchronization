@@ -1,0 +1,9 @@
+noise:
+  lidar:
+    range_std_mm: 3.0
+    horizontal_angle_std_deg: 0.003
+    vertical_angle_std_deg: 0.003
+  ins:
+    sample_hz: 200.0
+    position_std_mm: 10.0
+    attitude_std_deg: 0.01

@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: observability_pose_selection
+  factor: pose_selection.objective
+  levels: [manual_balanced, min_condition, max_min_singular]

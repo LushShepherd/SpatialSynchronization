@@ -1,0 +1,9 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: angular_noise_coupled
+  factor: coupled_angular_noise_deg
+  factors:
+    - noise.lidar.horizontal_angle_std_deg
+    - noise.lidar.vertical_angle_std_deg
+  levels: [0.0, 0.001, 0.003, 0.005, 0.01, 0.02]

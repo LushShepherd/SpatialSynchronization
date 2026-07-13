@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: target_distribution
+  factor: targets.scene_name
+  levels: [central, horizontal, vertical, horizontal_vertical, depth_diverse, full_3d]

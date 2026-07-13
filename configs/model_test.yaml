@@ -1,0 +1,25 @@
+inherits: profiles/smoke.yaml
+
+scanner:
+  horizontal_fov_deg: [0.0, 0.0]
+  vertical_fov_deg: [0.0, 0.0]
+  horizontal_interval_deg: 1.0
+  vertical_interval_deg: 1.0
+  horizontal_sample_count: 1
+  vertical_line_count: 1
+  fixed_horizontal_phase_deg: 0.0
+  fixed_vertical_phase_deg: 0.0
+
+noise:
+  lidar:
+    range_std_mm: 0.0
+    horizontal_angle_std_deg: 0.0
+    vertical_angle_std_deg: 0.0
+  ins:
+    sample_hz: 200.0
+    position_std_mm: 0.0
+    attitude_std_deg: 0.0
+
+dataset:
+  retained_points: 0
+  min_valid_points: 6

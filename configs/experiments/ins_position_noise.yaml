@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: ins_position_noise
+  factor: noise.ins.position_std_mm
+  levels: [0.0, 5.0, 10.0, 20.0, 50.0, 100.0]

@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: robust_loss_disabled_placeholder
+  factor: optimization.loss
+  levels: [linear]

@@ -1,0 +1,8 @@
+inherits:
+  - ../profiles/screening.yaml
+  - ../targets/sphere_field.yaml
+
+experiment:
+  name: target_family
+  factor: targets.scene_name
+  levels: [three_planes, sphere_field]

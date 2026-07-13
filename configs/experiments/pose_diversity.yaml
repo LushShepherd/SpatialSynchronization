@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: pose_diversity
+  factor: poses.diversity_strategy
+  levels: [repeat_one_pose, mixed, max_pose_diversity]

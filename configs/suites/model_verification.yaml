@@ -1,0 +1,6 @@
+inherits: ../profiles/smoke.yaml
+
+suite:
+  name: model_verification
+  experiments:
+    - ../experiments/ideal_recovery.yaml

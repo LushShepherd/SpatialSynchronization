@@ -1,0 +1,12 @@
+inherits: smoke.yaml
+
+scanner:
+  horizontal_interval_deg: 3.0
+  vertical_interval_deg: 3.0
+
+dataset:
+  retained_points: 260
+
+run:
+  trials_per_level: 5
+  output_root: outputs

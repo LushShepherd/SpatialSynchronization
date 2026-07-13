@@ -1,0 +1,16 @@
+targets:
+  scene_name: sphere_field
+  planes: []
+  spheres:
+    - id: sphere_1
+      center_m: [3.5, -1.0, 1.0]
+      radius_m: 0.2
+    - id: sphere_2
+      center_m: [4.2, 0.8, 1.8]
+      radius_m: 0.2
+    - id: sphere_3
+      center_m: [5.0, -0.2, 0.8]
+      radius_m: 0.2
+    - id: sphere_4
+      center_m: [5.8, 1.0, 1.6]
+      radius_m: 0.2

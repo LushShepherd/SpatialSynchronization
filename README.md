@@ -1,81 +1,90 @@
-# LiDAR-INS空间外参标定仿真项目
+# SpatialSynchronization
 
-本项目使用 Python 实现 LiDAR-INS 六自由度空间外参标定仿真，自动运行多组变参数 Monte Carlo 实验，并输出逐次 CSV、统计 CSV、PNG 图和中文 Markdown 报告。
+Static ray-traced LiDAR-INS spatial extrinsic calibration simulator.
 
-## 安装
+The simulator now models the physical observation chain:
+
+```text
+static LiDAR-INS pose -> raster scan angles -> noisy emitted rays
+-> ray-target intersections -> noisy LiDAR ranges
+-> raw 200 Hz INS samples -> averaged INS pose -> extrinsic calibration
+```
+
+It estimates the LiDAR-to-INS rotation `R_IL` and translation `t_IL` using the
+active column-vector convention:
+
+```text
+p_W = R_WI @ (R_IL @ p_L + t_IL) + t_WI
+```
+
+## Install
 
 ```bash
 uv sync
 ```
 
-或：
+## CLI
 
 ```bash
-pip install -e .
+uv run python -m spatial_sync validate-config configs/baseline.yaml
+uv run python -m spatial_sync test-model configs/model_test.yaml
+uv run python -m spatial_sync run configs/experiments/range_noise.yaml
+uv run python -m spatial_sync run-suite configs/suites/smoke.yaml
+uv run python -m spatial_sync summarize outputs/latest
+uv run python -m spatial_sync plot outputs/latest
+uv run python -m spatial_sync report outputs/latest
 ```
 
-## 运行
+## Configuration
 
-快速检查：
+The config tree separates baseline model settings from experiment overrides:
+
+```text
+configs/
+  baseline.yaml
+  profiles/{smoke,screening,final}.yaml
+  scanners/raster_default.yaml
+  targets/{three_planes,sphere_field}.yaml
+  poses/manual_balanced.yaml
+  noise/baseline.yaml
+  experiments/*.yaml
+  suites/*.yaml
+```
+
+Experiment files inherit a profile and override only the intended factor.
+First-stage excluded uncertainty sources such as timing offset, outliers, INS
+bias, random walk, and target-survey uncertainty are rejected unless disabled.
+
+## Outputs
+
+Each run writes:
+
+```text
+outputs/<run_id>/
+  resolved_config.yaml
+  provenance.json
+  targets.json
+  poses.json
+  rays.csv
+  hits.csv
+  trials.csv
+  summaries.csv
+  failures.csv
+  observability.csv
+  factor_rankings.csv
+  figures/
+  report.md
+```
+
+`outputs/latest/` is replaced with the most recent completed run.
+
+## Tests
 
 ```bash
-python -m lidar_ins_calib.cli run --profile smoke
+uv run pytest
 ```
 
-标准实验：
-
-```bash
-python -m lidar_ins_calib.cli run --profile standard
-```
-
-单独运行时间偏差实验：
-
-```bash
-python -m lidar_ins_calib.cli experiment --name time_offset --profile standard
-```
-
-单独运行标定场几何扩展实验：
-
-```bash
-python -m lidar_ins_calib.cli experiment --name plane_geometry --profile smoke
-python -m lidar_ins_calib.cli experiment --name sphere_geometry --profile smoke
-python -m lidar_ins_calib.cli experiment --name geometry_family --profile smoke
-```
-
-根据已有 CSV 重新绘图：
-
-```bash
-python -m lidar_ins_calib.cli plot --input outputs/latest/data/trials.csv
-```
-
-生成误差-噪声箱线图与三轴折线图：
-
-```bash
-python -m lidar_ins_calib.cli noise-plots --input outputs/latest/data/trials.csv
-```
-
-根据已有结果重新生成报告：
-
-```bash
-python -m lidar_ins_calib.cli report --input outputs/latest/data
-```
-
-## 输出
-
-每次完整运行会生成 `outputs/<时间戳配置名>/`，并复制到稳定入口 `outputs/latest/`。主要文件包括：
-
-- `outputs/latest/data/trials.csv`
-- `outputs/latest/data/summary.csv`
-- `outputs/latest/figures/*.png`
-- `outputs/latest/report.md`
-- `outputs/latest/config.yaml`
-- `outputs/latest/metadata.json`
-- `outputs/latest/failures.csv`
-
-## 测试
-
-```bash
-pytest
-```
-
-测试覆盖坐标变换、随机种子可复现、理想条件外参恢复、实验数量、CSV 有效性、图片与报告生成，以及新增几何场景、等总点数采样、配对 Monte Carlo 种子和退化记录。
+Tests cover transform conventions, raster generation, analytic plane/sphere
+intersections, occlusion, physical angular/range noise placement, raw INS
+averaging on `SO(3)`, deterministic dataset generation, ideal recovery, and
+degenerate single-plane controls.

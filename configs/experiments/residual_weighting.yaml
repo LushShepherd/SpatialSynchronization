@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: residual_weighting
+  factor: optimization.weighting
+  levels: [uniform, measurement_variance, target_balanced, target_and_variance]

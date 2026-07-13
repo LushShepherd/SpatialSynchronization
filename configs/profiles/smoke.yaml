@@ -1,0 +1,13 @@
+inherits: ../baseline.yaml
+
+scanner:
+  horizontal_interval_deg: 4.0
+  vertical_interval_deg: 4.0
+
+dataset:
+  retained_points: 220
+  min_valid_points: 60
+
+run:
+  trials_per_level: 1
+  output_root: outputs

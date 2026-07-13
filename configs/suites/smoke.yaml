@@ -1,0 +1,7 @@
+inherits: ../profiles/smoke.yaml
+
+suite:
+  name: smoke
+  experiments:
+    - ../experiments/ideal_recovery.yaml
+    - ../experiments/range_noise_smoke.yaml

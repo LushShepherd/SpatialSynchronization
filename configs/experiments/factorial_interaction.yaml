@@ -1,0 +1,6 @@
+inherits: ../profiles/screening.yaml
+
+experiment:
+  name: compact_factorial_interaction
+  factor: experiment_design.factorial_case
+  levels: [low_low, low_high, high_low, high_high, center]
