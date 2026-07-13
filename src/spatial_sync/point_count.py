@@ -292,6 +292,23 @@ def _plots_and_reports(root: Path, summary: pd.DataFrame) -> None:
             font = "SimHei" if lang == "zh" and simhei.exists() else ("Times New Roman" if times.exists() else "DejaVu Sans")
             for (mode, kind), g in summary.groupby(["experiment_mode","target_type"]): ax.plot(g.point_budget,g[metric],marker="o",label=f"{mode}: {kind}")
             ax.axvline(4,color="k",linestyle="--"); ax.axvline(60,color="gray",linestyle=":"); ax.set_xlabel(labels[0],fontsize=18,fontname=font); ax.set_ylabel(ylabel,fontsize=18,fontname=font); ax.set_title(labels[2],fontsize=18,fontname=font); ax.legend(fontsize=9,prop={"family":font}); fig.tight_layout(); fig.savefig(folder/f"{metric}_{lang}.png",dpi=300,bbox_inches="tight"); plt.close(fig)
+        component_path = root / "derived_component_metrics.csv"
+        if component_path.exists():
+            components = pd.read_csv(component_path)
+            component_summary = components.groupby(["experiment_mode", "target_type", "point_budget"], sort=False).median(numeric_only=True).reset_index()
+            for name, metrics, unit in [("rotation_components", ["roll_error_deg", "pitch_error_deg", "yaw_error_deg"], "deg"), ("translation_components", ["tx_error_mm", "ty_error_mm", "tz_error_mm"], "mm")]:
+                fig, ax = plt.subplots(figsize=(7, 7))
+                for metric in metrics:
+                    for (mode, kind), g in component_summary.groupby(["experiment_mode", "target_type"]):
+                        ax.plot(g.point_budget, g[metric], marker="o", label=f"{mode}: {kind}: {metric}")
+                ax.axvline(4, color="k", linestyle="--"); ax.axvline(60, color="gray", linestyle=":")
+                ax.set_xlabel(labels[0], fontsize=18, fontname=font); ax.set_ylabel(unit, fontsize=18, fontname=font); ax.set_title(labels[2], fontsize=18, fontname=font); ax.legend(fontsize=7, prop={"family":font}); fig.tight_layout(); fig.savefig(folder/f"{name}_{lang}.png", dpi=300, bbox_inches="tight"); plt.close(fig)
+        balance_path = root / "point_count_by_target.csv"
+        if balance_path.exists():
+            balance = pd.read_csv(balance_path).groupby(["experiment_mode", "target_type", "point_budget"], sort=False)["used_points"].std().fillna(0).reset_index()
+            fig, ax = plt.subplots(figsize=(7, 7))
+            for (mode, kind), g in balance.groupby(["experiment_mode", "target_type"]): ax.plot(g.point_budget, g.used_points, marker="o", label=f"{mode}: {kind}")
+            ax.set_xlabel(labels[0], fontsize=18, fontname=font); ax.set_ylabel("Points per target standard deviation" if lang == "en" else "逐靶标点数标准差", fontsize=18, fontname=font); ax.set_title(labels[2], fontsize=18, fontname=font); ax.legend(fontsize=9, prop={"family":font}); fig.tight_layout(); fig.savefig(folder/f"target_balance_{lang}.png", dpi=300, bbox_inches="tight"); plt.close(fig)
         recommendations = pd.read_csv(root / "point_count_recommendations.csv")
         key = summary.loc[(summary["experiment_mode"] == "minimal_point_limit") & summary["point_budget"].isin([4, 5, 6, 7]), ["target_type", "point_budget", "trial_count", "full_rank_rate", "success_rate", "rotation_error_deg_median", "translation_error_mm_median"]]
         table = key.to_csv(index=False)
