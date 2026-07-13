@@ -1,4 +1,4 @@
-param([switch]$Resume)
+param([switch]$Resume, [switch]$ExpandKeyConditions, [int]$Trials = 30)
 $ErrorActionPreference = 'Stop'
 $root = 'E:\LXH\Source\repos\SpatialSynchronization'
 $out = Join-Path $root 'outputs\point_count_sensitivity_low_range'
@@ -9,7 +9,10 @@ $sha = git rev-parse HEAD
 $hash = (Get-FileHash 'configs\experiments\point_count_sensitivity_low_range.yaml' -Algorithm SHA256).Hash
 "git_sha=$sha`nconfig_sha256=$hash`ncommand=run-point-count" | Set-Content -LiteralPath (Join-Path $out 'launch_metadata.txt') -Encoding UTF8
 try {
-  & '.\.venv\Scripts\python.exe' -m spatial_sync.cli run-point-count 'configs\experiments\point_count_sensitivity_low_range.yaml' --output-dir $out $(if ($Resume) {'--resume'}) *>&1 | Tee-Object -FilePath (Join-Path $out 'run.log')
+  $args = @('-m', 'spatial_sync.cli', 'run-point-count', 'configs\experiments\point_count_sensitivity_low_range.yaml', '--output-dir', $out, '--trials', $Trials)
+  if ($Resume) { $args += '--resume' }
+  if ($ExpandKeyConditions) { $args += '--expand-key-conditions' }
+  & '.\.venv\Scripts\python.exe' @args *>&1 | Tee-Object -FilePath (Join-Path $out 'run.log')
   $LASTEXITCODE | Set-Content -LiteralPath (Join-Path $out 'exit_code.txt')
   exit $LASTEXITCODE
 } catch { $_ | Out-File (Join-Path $out 'fatal_error.log'); throw }
