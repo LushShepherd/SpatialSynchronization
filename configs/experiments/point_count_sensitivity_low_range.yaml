@@ -7,6 +7,11 @@ dataset:
   absolute_execution_minimum: 4
   required_jacobian_rank: 6
 
+optimization:
+  # Bound pathological low-point nonlinear solves so every trial reaches a
+  # checkpoint and is classified instead of blocking the resume workflow.
+  max_nfev: 40
+
 experiment:
   name: point_count_sensitivity_low_range
   point_count_sensitivity_low_range:
