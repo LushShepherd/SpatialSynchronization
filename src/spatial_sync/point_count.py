@@ -19,8 +19,9 @@ import pandas as pd
 
 from spatial_sync.experiments import _initial_extrinsic
 from spatial_sync.observability import analyze_observability
-from spatial_sync.optimizer import calibrate_extrinsic
+from spatial_sync.optimizer import CalibrationResult, calibrate_extrinsic
 from spatial_sync.phase1 import CENTERS, NORMALS, _targets
+from spatial_sync.residuals import calibration_residuals
 from spatial_sync.simulation import Dataset, simulate_dataset
 
 
@@ -104,6 +105,20 @@ def _status(data: Dataset, obs, cal, coverage: dict, config: dict) -> str:
     return "eligible"
 
 
+def _raw_jacobian(data: Dataset, x0: np.ndarray) -> np.ndarray | None:
+    """Finite-difference residual Jacobian before any optimizer damping/step."""
+    try:
+        from scipy.optimize._numdiff import approx_derivative
+        return np.asarray(approx_derivative(lambda x: calibration_residuals(x, data), x0, method="3-point"), dtype=float)
+    except Exception:  # invalid Jacobians are trial data, not suite failures.
+        return None
+
+
+def _skipped_calibration(x0: np.ndarray, data: Dataset, jacobian: np.ndarray | None, message: str) -> CalibrationResult:
+    residual = calibration_residuals(x0, data)
+    return CalibrationResult(x0, x0.copy(), residual, residual.copy(), jacobian, False, -11, message, float(np.sum(residual**2) * .5), float("inf"), 0, 0.0)
+
+
 def select_expansion_conditions(root: Path) -> list[tuple[str, str, int]]:
     """Select deduplicated transition/recommendation budgets from screening data."""
     recorded = root / "expansion_conditions.csv"
@@ -171,8 +186,16 @@ def run_point_count(config: dict, *, run_dir: Path, trials: int | None = None, r
                         if tuple(str(x) for x in key) in done: continue
                         indices, coverage = nested_stratified_indices(full, budget, base_seed=int(config["seed"]), trial=trial, target_type=kind, mode=mode, active_ids=active_ids)
                         data = subset_dataset(full, indices)
-                        cal = calibrate_extrinsic(data, _initial_extrinsic(trial_config, data.true_extrinsic, seed), trial_config)
-                        obs = analyze_observability(cal.jacobian, trial_config)
+                        initial = _initial_extrinsic(trial_config, data.true_extrinsic, seed)
+                        initial_x = initial.as_vector()
+                        raw_jacobian = _raw_jacobian(data, initial_x)
+                        obs = analyze_observability(raw_jacobian, trial_config)
+                        # Observability is a property of the raw data; do not
+                        # let an unobservable case enter an expensive solver.
+                        if obs.rank < int(trial_config["dataset"].get("required_jacobian_rank", 6)) or obs.degenerate:
+                            cal = _skipped_calibration(initial_x, data, raw_jacobian, f"pre_optimizer_{obs.message}")
+                        else:
+                            cal = calibrate_extrinsic(data, initial, trial_config)
                         status = _status(data, obs, cal, coverage, trial_config)
                         finite = bool(np.all(np.isfinite(cal.final_x)))
                         row = {"experiment_mode": mode, "target_type": kind, "point_budget": budget, "trial": trial, "seed": seed, "available_valid_points": full.natural_hit_count, "used_valid_points": data.retained_point_count, **coverage, "jacobian_rows": obs.jacobian_rows, "jacobian_columns": obs.jacobian_columns, "jacobian_rank": obs.rank, "jacobian_rank_threshold": obs.rank_threshold, "jacobian_min_singular_value": obs.min_singular_value, "jacobian_max_singular_value": float(np.max(obs.singular_values)), "jacobian_condition_number": obs.condition_number, "full_rank": obs.rank >= int(trial_config["dataset"].get("required_jacobian_rank", 6)), "observability_status": status, "optimizer_success": bool(cal.optimizer_success), "solution_finite": finite, "comparison_eligible": status == "eligible", "success": status == "eligible", "failure_reason": "" if status == "eligible" else status, "runtime_seconds": cal.runtime_s, "rotation_error_deg": np.nan, "translation_error_mm": np.nan}
